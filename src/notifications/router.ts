@@ -11,6 +11,8 @@ import type { NotificationDispatchStatus } from './types.js';
  * realm_id is present, account path otherwise.
  */
 export async function route_event(event: SubmittedEvent): Promise<NotificationDispatchStatus> {
+	// A Hug's events go to whom the Hug asked (PLAN-gethugs-partner-notifications.md §2), and to rules' channels.
+	if (event.type.startsWith('hug.')) return NotificationFanOutService.notify_hug(event);
 	return is_realm_event(event)
 		? NotificationFanOutService.notify_realm(event)
 		: NotificationFanOutService.notify_account(event);

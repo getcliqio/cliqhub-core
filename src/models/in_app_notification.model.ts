@@ -23,6 +23,8 @@ export class InAppNotification extends BaseModel {
     declare audience: 'person' | 'realm' | 'org' | null;
     declare payload_json: string;
     declare created_at: number;
+    /** When it stopped needing anything (a Hug's item: answered, or the Hug ended); null while it does. */
+    declare done_at: number | null;
 
     static register(sequelize: Sequelize): void {
         InAppNotification.init({
@@ -40,6 +42,7 @@ export class InAppNotification extends BaseModel {
             audience: { type: DataTypes.TEXT, allowNull: true },
             payload_json: { type: DataTypes.TEXT, allowNull: false, defaultValue: '{}' },
             created_at: { type: DataTypes.BIGINT, allowNull: false },
+            done_at: { type: DataTypes.BIGINT, allowNull: true },
         }, {
             sequelize,
             schema: 'cliq',

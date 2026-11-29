@@ -14,9 +14,11 @@ import { ApiError } from '../lib/api_error.js';
 import { ApiError as DetailedApiError } from '../errors/api_error.js';
 import { get_logger } from '../lib/log.js';
 import { Hug, Run, StoredArtifact } from '../models/index.js';
+import type { HugAudienceRow } from '../models/hug.model.js';
 import { ArtifactStorageService } from './artifact_storage.service.js';
 import type { HugEnvelope } from '../schemas/hug_types.js';
 import { raise_unknown_channel } from '../notifications/unknown_channel.js';
+import { GETHUGS_MAX_NAMES, resolve_hug_audience, via_names } from './gethugs_audience.js';
 import { gethugs_partner, type GethugsPartner } from './gethugs.service.js';
 import { gethugs_mark } from './gethugs_sync.js';
 import { as_hug, gethugs_template_wanted } from './gethugs_templates.js';
@@ -24,9 +26,6 @@ import { HugBundlesService } from './hug_bundles.service.js';
 
 const log = get_logger('svc.gethugs_hugs');
 
-/** cliq's built-in "everyone" channels; in getHugs only workspace members answer, so both are `all-workspace`. */
-const EVERYONE_CHANNELS = new Set(['all realm members', 'all org members']);
-const GETHUGS_EVERYONE = 'all-workspace';
 /** How long getHugs' built-in templates are kept per process. */
 const BUILTINS_TTL_MS = 10 * 60_000;
 
@@ -194,52 +193,11 @@ async function template_for(partner: GethugsPartner, input: GethugsCreateInput, 
 }
 
 /**
- * Channel names as getHugs takes them: cliq's "All realm members" / "All org members" → `all-workspace`; a name that
- * is no channel of the realm or org but an org member's username → that person's email (getHugs names people by
- * email). Anything else as is.
+ * getHugs' `via` (what reached a responder: a person's email, or `all-workspace`) in the names the Hug asked with —
+ * every name that led to them (PLAN-gethugs-partner-notifications.md §2). A value no name maps to is kept as it is.
  */
-async function channel_names(org_id: string, realm_id: string, names: readonly string[]): Promise<string[]> {
-    const out = new Set<string>();
-    for (const raw of names) {
-        const name = raw.trim();
-        if (!name) continue;
-        if (EVERYONE_CHANNELS.has(name.toLowerCase())) {
-            out.add(GETHUGS_EVERYONE);
-            continue;
-        }
-        const [channel] = await get_sequelize().query<{ id: string }>(
-            `SELECT id FROM cliq.notification_channels WHERE name = :name AND user_id IS NULL
-               AND (realm_id = :realm_id OR (org_id = :org_id AND realm_id IS NULL)) LIMIT 1`,
-            { replacements: { name, realm_id, org_id }, type: QueryTypes.SELECT },
-        );
-        if (!channel) {
-            const [person] = await get_sequelize().query<{ email: string }>(
-                `SELECT u.email FROM cliq.users u JOIN cliq.org_members m ON m.user_id = u.id
-                 WHERE lower(u.username) = lower(:name) AND m.org_id = :org_id AND m.status = 'active' AND m.deleted_at IS NULL LIMIT 1`,
-                { replacements: { name: name.replace(/^@/, ''), org_id }, type: QueryTypes.SELECT },
-            );
-            if (person) {
-                out.add(person.email);
-                continue;
-            }
-        }
-        out.add(name);
-    }
-    return [...out];
-}
-
-/**
- * getHugs' `via` (the channels that reached a responder) in the Hug's own cliq channel names: the reverse of
- * {@link channel_names} for this Hug's channels — a person's email back to the name cliq asked them by, `all-workspace`
- * back to the "everyone" channel the Hug named. A name none of its channels maps to is kept as it is.
- */
-export async function cliq_via(hug: { org_id: string; realm_id: string; channels: readonly string[] }, via: readonly string[]): Promise<string[]> {
-    const back = new Map<string, string[]>();
-    for (const name of hug.channels) {
-        const [sent] = await channel_names(hug.org_id, hug.realm_id, [name]);
-        if (sent) back.set(sent.toLowerCase(), [...(back.get(sent.toLowerCase()) ?? []), name]);
-    }
-    return [...new Set(via.flatMap((v) => back.get(v.toLowerCase()) ?? [v]))];
+export async function cliq_via(hug: { audience: HugAudienceRow }, via: readonly string[]): Promise<string[]> {
+    return via_names(hug.audience.asked, hug.audience.emails, via);
 }
 
 /**
@@ -266,7 +224,26 @@ export async function gethugs_create(input: GethugsCreateInput, partner: Gethugs
     } catch (err) {
         throw err instanceof HugsError ? relay_error(err, 'templates/get') : err;
     }
-    const channels = await channel_names(input.org_id, input.realm_id, spec.channels ?? []);
+    // CliqHub resolves its own channel names into people (PLAN-gethugs-partner-notifications.md §2): getHugs is told
+    // people's emails and `all-workspace`, never CliqHub's channel names.
+    const audience = await resolve_hug_audience(input.org_id, input.realm_id, spec.channels ?? []);
+    if (audience.unknown.length) {
+        for (const name of audience.unknown) {
+            await raise_unknown_channel({
+                realm_id: input.realm_id, name, source: 'reviewers', for_event: 'hug.opened',
+                run_id: input.run_id, phase: input.phase, daemon_id: input.daemon_id,
+            });
+        }
+        throw ApiError.unprocessable(`Unknown channel ${audience.unknown.map((n) => `'${n}'`).join(', ')} — no channel or member of that name here`, 'unknown_channel');
+    }
+    if (audience.send.length > GETHUGS_MAX_NAMES) {
+        throw ApiError.unprocessable(`This hug reaches ${audience.send.length} people; a Hug can ask at most ${GETHUGS_MAX_NAMES}`, 'too_many_people');
+    }
+    if (!audience.send.length) {
+        const out = audience.not_asked.map((n) => `${n.name} (via ${n.via})`).join(', ');
+        throw ApiError.unprocessable(`Nobody here can answer this hug${out ? ` — not members of this realm: ${out}` : ''}`, 'no_one_can_answer');
+    }
+    const channels = audience.send;
     const run = await Run.findOne({ where: { run_id: input.run_id }, attributes: ['team_label', 'run_name'], raw: true }) as { team_label: string | null; run_name: string | null } | null;
     const requester = `${run?.team_label ?? 'cliq'} · run ${input.run_id.slice(0, 8)}`;
     const id = input.hug_id ?? randomUUID();
@@ -294,13 +271,6 @@ export async function gethugs_create(input: GethugsCreateInput, partner: Gethugs
             ...(spec.reminders ? { reminders: spec.reminders } : {}),
         } as never, { idempotency_key: id }) as unknown as { id: string; expires_at: number };
     } catch (err) {
-        const unresolved = err instanceof HugsError ? (err.details?.unresolved as string[] | undefined) : undefined;
-        for (const name of unresolved ?? []) {
-            await raise_unknown_channel({
-                realm_id: input.realm_id, name, source: 'reviewers', for_event: 'hug.opened',
-                run_id: input.run_id, phase: input.phase, daemon_id: input.daemon_id,
-            });
-        }
         // The template was archived while its team wasn't installed, and the team is back: the org's reconcile restores
         // it (marked now), and cliqd retries. A team that's gone keeps getHugs' refusal.
         const sha256 = spec.hug.sha256;
@@ -338,12 +308,16 @@ export async function gethugs_create(input: GethugsCreateInput, partner: Gethugs
             closed_at: null,
             gethugs_id: made.id,
             gethugs_workspace_id: workspace,
+            audience: { asked: audience.asked, not_asked: audience.not_asked, emails: audience.emails, people: audience.people },
         });
     } catch (err) {
         // A concurrent retry stored it first: the same Hug (getHugs gave both the same id). Anything else is an error.
         if (!(err instanceof UniqueConstraintError) || !(await Hug.findOne({ where: { id, gethugs_id: made.id }, attributes: ['id'], raw: true }))) throw err;
     }
-    log.info('gethugs_hug_opened', { hug_id: id, gethugs_id: made.id, run_id: input.run_id, phase: input.phase });
+    log.info('gethugs_hug_opened', { hug_id: id, gethugs_id: made.id, run_id: input.run_id, phase: input.phase, not_asked: audience.not_asked.length });
+    // CliqHub tells the people it asked (PLAN-gethugs-partner-notifications.md §2), once.
+    const { gethugs_notify_asked } = await import('./gethugs_notify.js');
+    await gethugs_notify_asked(id);
     // Anything that happened before Core stored the row (the feed skipped it): applied now, once.
     const { gethugs_catch_up } = await import('./gethugs_feed.js');
     await gethugs_catch_up(id, partner);

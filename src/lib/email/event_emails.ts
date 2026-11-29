@@ -215,6 +215,9 @@ export interface ChannelNotification {
     run_name?: string | null;
     phase_name?: string | null;
     daemon_name?: string | null;
+    /** Where its button goes (a Hug's page in CliqHub), and its label; else CliqHub's home. */
+    url?: string | null;
+    url_label?: string | null;
 }
 
 /**
@@ -242,7 +245,7 @@ export function render_channel_email(n: ChannelNotification, app_url: string): R
         intro: message,
         intro_text: message,
         facts,
-        cta: { label: 'Open CliqHub', url: `${app_url}/` },
+        cta: n.url && n.url.startsWith(`${app_url}/`) ? { label: n.url_label?.trim() || 'Open in CliqHub', url: n.url } : { label: 'Open CliqHub', url: `${app_url}/` },
         footer_note: 'You get this email because a CliqHub notification channel sends to this address. Manage it in Org settings › Notifications.',
     });
 }

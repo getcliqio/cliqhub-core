@@ -5,9 +5,12 @@
  *
  * Records are found by their external references (`external_source` `cliqhub`, `external_id` `<kind>:<id>`); getHugs
  * records without a cliqhub reference are left alone. A record getHugs refuses (a 4xx other than auth) is skipped
- * and reported, never blocking the rest (step 0's rule); so is what getHugs would refuse (a Slack URL that isn't an
- * incoming webhook, an invalid email), checked here first. Anything else — getHugs unreachable, the token refused —
+ * and reported, never blocking the rest (step 0's rule). Anything else — getHugs unreachable, the token refused —
  * throws, and the worker tries again later. An active org with no realm yet waits (reported as `no_realm_yet`).
+ *
+ * What's mirrored: the org (partner-notified: CliqHub tells its people about Hugs), its people and roles, its realms
+ * as workspaces with their members, and team hugs as templates. The one namespace the two share is people: CliqHub's
+ * channels stay CliqHub's — it resolves them into people when it asks (PLAN-gethugs-partner-notifications.md).
  */
 
 import { HugsError } from '@gethugs/client';
@@ -23,12 +26,12 @@ import { reconcile_templates } from './gethugs_templates.js';
 const log = get_logger('gethugs_reconcile');
 
 export const EXTERNAL_SOURCE = 'cliqhub';
-type Kind = 'org' | 'user' | 'realm' | 'channel';
+type Kind = 'org' | 'user' | 'realm';
 const ref = (kind: Kind, id: string) => `${kind}:${id}`;
 
 /** A record getHugs refused, or that has no getHugs form: skipped, never blocking the rest. */
 export interface Refusal {
-    kind: Kind | 'destination' | 'template';
+    kind: Kind | 'template';
     cliq_id: string;
     reason: string;
     message?: string;
@@ -45,12 +48,10 @@ export interface ReconcileResult {
 // ── getHugs shapes (only what the reconcile reads) ─────────────────────────────────────────────────────────────
 
 type External = { source: string; id: string } | null;
-interface HOrg { id: string; name: string; status: 'active' | 'suspended' | 'deleted'; version: number; external: External }
+interface HOrg { id: string; name: string; status: 'active' | 'suspended' | 'deleted'; version: number; external: External; notifications?: 'gethugs' | 'partner' }
 interface HUser { id: string; email: string; name: string | null; type: string; status: 'invited' | 'active' | 'deactivated'; role: { id: string; slug: string }; external: External }
 interface HWorkspace { id: string; name: string; archived_at: number | null; external: External }
 interface HMember { user_id: string; role: WorkspaceRole }
-interface HChannel { id: string; workspace_id: string | null; name: string; enabled: boolean; scope: 'org' | 'workspace' | 'personal'; builtin: boolean; external: External }
-interface HDestination { id: string; type: string; config: Record<string, unknown>; target: { id: string; personal_user_id: string | null } | null }
 type WorkspaceRole = 'admin' | 'operator' | 'member';
 type Page<T> = { items: T[]; next_cursor?: string | null };
 
@@ -59,15 +60,6 @@ type Page<T> = { items: T[]; next_cursor?: string | null };
 interface COrg { id: string; display_name: string; status: string; deleted_at: Date | null; owner_id: string | null }
 interface CPerson { id: string; email: string; display_name: string | null; username: string | null; role_slug: string | null; is_system: boolean | null; legacy_role: string }
 interface CRealm { id: string; slug: string; name: string }
-interface CChannel { id: string; realm_id: string | null; name: string; enabled: number }
-interface CDestination { channel_id: string; type: string; config: Record<string, unknown> }
-
-/** The getHugs form of a cliq destination, with the key it is compared by (cliq recreates destinations on edit). */
-type Desired =
-    | { key: string; body: { type: 'email'; address: string } }
-    | { key: string; body: { type: 'webhook' | 'slack'; url: string } }
-    | { key: string; body: { type: 'channel'; channel_id: string } }
-    | { key: string; body: { type: 'channel'; user_id: string } };
 
 const LEVEL_ROLE: Record<Level, WorkspaceRole> = { admin: 'admin', operate: 'operator', view: 'member' };
 
@@ -79,19 +71,6 @@ async function rows<T extends object>(sql: string, replacements: Record<string, 
 function person_role(p: CPerson): 'owner' | 'admin' | 'member' {
     if (p.role_slug) return p.is_system || p.role_slug === 'owner' ? 'owner' : p.role_slug === 'admin' ? 'admin' : 'member';
     return p.legacy_role === 'admin' || p.legacy_role === 'owner' ? 'admin' : 'member';
-}
-
-const slack_hint = (url: string) => `hooks.slack.com/…${url.slice(-4)}`;
-
-// getHugs' own rules for destinations (cliq accepts more): its Slack incoming-webhook URL, zod's email, an http(s) URL.
-const SLACK_WEBHOOK = /^https:\/\/hooks\.slack\.com\/services\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+$/;
-const EMAIL = /^(?!\.)(?!.*\.\.)([A-Za-z0-9_'+\-.]*)[A-Za-z0-9_+-]@([A-Za-z0-9][A-Za-z0-9-]*\.)+[A-Za-z]{2,}$/;
-function http_url(url: string): boolean {
-    try {
-        return ['http:', 'https:'].includes(new URL(url).protocol);
-    } catch {
-        return false;
-    }
 }
 
 const WORKSPACE_NAME_MAX = 200;
@@ -107,15 +86,6 @@ function workspace_name(realm: CRealm, own: HWorkspace | undefined, h_workspaces
     if (!taken(base)) return base;
     const suffix = ` (${realm.slug})`;
     return `${base.slice(0, WORKSPACE_NAME_MAX - suffix.length)}${suffix}`;
-}
-
-/** The key an existing getHugs destination is compared by. */
-function actual_key(d: HDestination): string {
-    if (d.type === 'channel') return d.target?.personal_user_id ? `person:${d.target.personal_user_id}` : `channel:${d.target?.id ?? ''}`;
-    if (d.type === 'slack') return `slack:${String(d.config.url_hint ?? '')}`;
-    if (d.type === 'email') return d.config.account ? 'email:account' : `email:${String(d.config.address ?? '').toLowerCase()}`;
-    if (d.type === 'webhook') return `webhook:${String(d.config.url ?? '')}`;
-    return `${d.type}:`;
 }
 
 const is_refusal = (err: unknown): err is HugsError =>
@@ -194,6 +164,8 @@ export async function gethugs_reconcile(org_id: string, partner: GethugsPartner)
             ...(owner.display_name ? { owner_name: owner.display_name } : {}),
             workspace_name: default_realm.name,
             send_invite: false,
+            // CliqHub tells its people about Hugs, from getHugs' feed (PLAN-gethugs-partner-notifications.md).
+            notifications: 'partner',
             external_source: EXTERNAL_SOURCE, external_id: ref('org', org_id),
             owner_external_source: EXTERNAL_SOURCE, owner_external_id: ref('user', owner.id),
             workspace_external_source: EXTERNAL_SOURCE, workspace_external_id: ref('realm', default_realm.id),
@@ -203,9 +175,12 @@ export async function gethugs_reconcile(org_id: string, partner: GethugsPartner)
         if (h_org.status === 'suspended') {
             h_org = await call<HOrg>('site/restore_org', { org_id: h_org.id, reason: 'Active in cliqhub' }, ref('org', org_id));
         }
-        if (h_org.name !== org.display_name) {
+        const patch: Record<string, unknown> = {};
+        if (h_org.name !== org.display_name) patch.name = org.display_name;
+        if (h_org.notifications !== 'partner') patch.notifications = 'partner';
+        if (Object.keys(patch).length) {
             const current = h_org;
-            h_org = (await attempt('org', org_id, () => call<HOrg>('site/update_org', { org_id: current.id, version: current.version, name: org.display_name }, ref('org', org_id)))) ?? h_org;
+            h_org = (await attempt('org', org_id, () => call<HOrg>('site/update_org', { org_id: current.id, version: current.version, ...patch }, ref('org', org_id)))) ?? h_org;
         }
     }
     const g_org = h_org.id;
@@ -301,157 +276,20 @@ export async function gethugs_reconcile(org_id: string, partner: GethugsPartner)
         }
     }
 
-    // ── Channels and their destinations ──────────────────────────────────────────────────────────────────────
-    // Built-ins (getHugs has its own), personal channels (getHugs makes each person's) and Jira channels (run events
-    // only) aren't mirrored.
-    const channels = await rows<CChannel>(
-        `SELECT id, realm_id, name, enabled FROM cliq.notification_channels
-         WHERE system_key IS NULL AND user_id IS NULL AND name NOT LIKE 'jira-%'
-           AND ((org_id = :org_id AND realm_id IS NULL) OR realm_id IN (SELECT id FROM cliq.realms WHERE org_id = :org_id AND deleted = false))
-         ORDER BY created_at`,
-        { org_id },
-    );
-    const h_channels: HChannel[] = [...await all<HChannel>('channels/get', { org_id: g_org })];
-    for (const ws of workspace_of.values()) {
-        h_channels.push(...(await all<HChannel>('channels/get', { org_id: g_org, workspace_id: ws })).filter((c) => c.workspace_id === ws));
-    }
-    const ch_by_ref = new Map<string, HChannel>();
-    for (const c of h_channels) if (c.external?.source === EXTERNAL_SOURCE && c.scope !== 'personal') ch_by_ref.set(c.external.id, c);
-
-    /** cliq channel id → getHugs channel id. */
-    const channel_of = new Map<string, string>();
-    for (const c of channels) {
-        const ws = c.realm_id ? workspace_of.get(c.realm_id) : undefined;
-        if (c.realm_id && !ws) continue; // its realm wasn't mirrored (reported there)
-        const existing = ch_by_ref.get(ref('channel', c.id));
-        const enabled = c.enabled === 1;
-        if (!existing) {
-            const made = await attempt('channel', c.id, () => call<HChannel>('channels/create', {
-                org_id: g_org, ...(ws ? { workspace_id: ws } : {}), name: c.name,
-                external_source: EXTERNAL_SOURCE, external_id: ref('channel', c.id),
-            }, ref('channel', c.id)));
-            if (!made) continue;
-            channel_of.set(c.id, made.id);
-            if (!enabled) await attempt('channel', c.id, () => call('channels/update', { org_id: g_org, ...(ws ? { workspace_id: ws } : {}), channel_id: made.id, enabled: false }, ref('channel', c.id)));
-            continue;
-        }
-        channel_of.set(c.id, existing.id);
-        const patch: Record<string, unknown> = {};
-        if (existing.name !== c.name) patch.name = c.name;
-        if (existing.enabled !== enabled) patch.enabled = enabled;
-        if (Object.keys(patch).length) {
-            await attempt('channel', c.id, () => call('channels/update', { org_id: g_org, ...(ws ? { workspace_id: ws } : {}), channel_id: existing.id, ...patch }, ref('channel', c.id)));
-        }
-    }
-    const wanted_channels = new Set(channels.map((c) => ref('channel', c.id)));
-    for (const [r, c] of ch_by_ref) {
-        if (wanted_channels.has(r) || !r.startsWith('channel:')) continue;
-        await attempt('channel', r.slice(8), () => call('channels/delete', { org_id: g_org, ...(c.workspace_id ? { workspace_id: c.workspace_id } : {}), channel_id: c.id }, r));
-    }
-
-    // Destinations, after every channel exists (a channel_ref names another channel).
-    const dests = channels.length
-        ? await rows<CDestination>('SELECT channel_id, type, config FROM cliq.channel_destinations WHERE channel_id IN (:ids) ORDER BY created_at, id', { ids: channels.map((c) => c.id) })
-        : [];
-    const by_username = new Map(people.filter((p) => p.username).map((p) => [p.username!.toLowerCase(), p.id]));
-    for (const c of channels) {
-        const g_channel = channel_of.get(c.id);
-        if (!g_channel) continue;
-        const ws = c.realm_id ? workspace_of.get(c.realm_id) : undefined;
-        const desired = new Map<string, Desired['body']>();
-        for (const d of dests.filter((x) => x.channel_id === c.id)) {
-            for (const want of map_destination(d, c, channels, channel_of, by_username, person_of, viewers, report)) desired.set(want.key, want.body);
-        }
-        const have = (await read<{ items: HDestination[] }>('destinations/get', { org_id: g_org, ...(ws ? { workspace_id: ws } : {}), channel_id: g_channel })).items;
-        const have_keys = new Set<string>();
-        for (const h of have) {
-            const key = actual_key(h);
-            if (desired.has(key) && !have_keys.has(key)) { have_keys.add(key); continue; }
-            await attempt('destination', c.id, () => call('destinations/delete', { org_id: g_org, ...(ws ? { workspace_id: ws } : {}), destination_id: h.id }, ref('channel', c.id)));
-        }
-        for (const [key, body] of desired) {
-            if (have_keys.has(key)) continue;
-            await attempt('destination', c.id, () => call('destinations/create', { org_id: g_org, ...(ws ? { workspace_id: ws } : {}), channel_id: g_channel, destination: body }, ref('channel', c.id)));
-        }
-    }
-
     // Team hugs as templates (PLAN-gethugs-step8-4-cliqd.md).
     await reconcile_templates({ org_id, g_org, call, read, attempt });
 
-    await save_links(org_id, g_org, person_of, workspace_of, channel_of);
+    await save_links(org_id, g_org, person_of, workspace_of);
     log.info('gethugs_reconciled', { org_id, gethugs_org_id: g_org, writes: writes.length, refused: report.length });
     return { gethugs_org_id: g_org, writes, report };
 }
 
-/** The getHugs form of one cliq destination (several for an email with cc/bcc); what has none is reported. */
-function map_destination(
-    d: CDestination,
-    channel: CChannel,
-    channels: CChannel[],
-    channel_of: Map<string, string>,
-    by_username: Map<string, string>,
-    person_of: Map<string, string>,
-    viewers: Map<string, Map<string, Level>>,
-    report: Refusal[],
-): Desired[] {
-    const cfg = d.config ?? {};
-    const refuse = (reason: string, message?: string): Desired[] => { report.push({ kind: 'destination', cliq_id: channel.id, reason, ...(message ? { message } : {}) }); return []; };
-    switch (d.type) {
-        case 'email': {
-            if (cfg.members) return refuse('members_email_not_mirrored', 'getHugs reaches workspace members through its built-in channels');
-            if (cfg.account) return refuse('account_email_not_mirrored', 'Only personal channels send to the account address');
-            const addresses = [cfg.address, cfg.to, cfg.cc, cfg.bcc]
-                .flatMap((v) => (typeof v === 'string' ? v.split(/[,;\s]+/) : []))
-                .map((a) => a.trim().toLowerCase())
-                .filter(Boolean);
-            if (!addresses.length) return refuse('email_without_address');
-            const valid = [...new Set(addresses)].filter((a) => EMAIL.test(a));
-            if (valid.length < new Set(addresses).size) {
-                report.push({ kind: 'destination', cliq_id: channel.id, reason: 'invalid_email', message: `${new Set(addresses).size - valid.length} address(es) getHugs won't take` });
-            }
-            return valid.map((address) => ({ key: `email:${address}`, body: { type: 'email', address } }));
-        }
-        case 'slack': {
-            const url = String(cfg.webhook_url ?? cfg.url ?? '');
-            if (!SLACK_WEBHOOK.test(url)) return refuse('invalid_slack_url', 'getHugs takes Slack incoming-webhook URLs only: https://hooks.slack.com/services/…');
-            return [{ key: `slack:${slack_hint(url)}`, body: { type: 'slack', url } }];
-        }
-        case 'webhook':
-        case 'http': {
-            const url = String(cfg.url ?? '');
-            if (!http_url(url)) return refuse('invalid_webhook_url', 'getHugs takes http(s) URLs only');
-            if (cfg.headers && Object.keys(cfg.headers as object).length) report.push({ kind: 'destination', cliq_id: channel.id, reason: 'headers_not_mirrored', message: url });
-            return [{ key: `webhook:${url}`, body: { type: 'webhook', url } }];
-        }
-        case 'channel_ref': {
-            // As cliq resolves it: the realm's channel of that name, else the org's; and the person of that name.
-            const name = String(cfg.name ?? '');
-            const out: Desired[] = [];
-            const target = (channel.realm_id ? channels.find((c) => c.realm_id === channel.realm_id && c.name === name) : undefined)
-                ?? channels.find((c) => c.realm_id === null && c.name === name);
-            const g_target = target && target.id !== channel.id ? channel_of.get(target.id) : undefined;
-            if (g_target) out.push({ key: `channel:${g_target}`, body: { type: 'channel', channel_id: g_target } });
-            const user = by_username.get(name.toLowerCase());
-            const g_user = user ? person_of.get(user) : undefined;
-            // A workspace channel reaches only the workspace's members.
-            const in_realm = !channel.realm_id || Boolean(user && viewers.get(channel.realm_id)?.has(user));
-            if (g_user && in_realm) out.push({ key: `person:${g_user}`, body: { type: 'channel', user_id: g_user } });
-            return out.length ? out : refuse('channel_ref_not_found', name);
-        }
-        case 'cliqhub':
-            return refuse('in_app_not_mirrored', 'getHugs has in-app only on personal channels; people get Hugs in their inbox');
-        default:
-            return refuse('unknown_destination_type', d.type);
-    }
-}
-
 /** Replaces the org's links with what this reconcile found. */
-async function save_links(org_id: string, g_org: string, people: Map<string, string>, realms: Map<string, string>, channels: Map<string, string>): Promise<void> {
+async function save_links(org_id: string, g_org: string, people: Map<string, string>, realms: Map<string, string>): Promise<void> {
     const values: Array<[Kind, string, string]> = [
         ['org', org_id, g_org],
         ...[...people].map(([c, g]) => ['user', c, g] as [Kind, string, string]),
         ...[...realms].map(([c, g]) => ['realm', c, g] as [Kind, string, string]),
-        ...[...channels].map(([c, g]) => ['channel', c, g] as [Kind, string, string]),
     ];
     await get_sequelize().transaction(async (t) => {
         await get_sequelize().query('DELETE FROM cliq.gethugs_links WHERE org_id = :org_id', { replacements: { org_id }, transaction: t });

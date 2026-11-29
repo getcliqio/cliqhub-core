@@ -82,7 +82,7 @@ describe.skipIf(!configured || !has_postgres)('asking through getHugs, live (loc
         await RealmService.create(owner.id, 'default', 'Main', { org_id: org.id });
         const ops = await RealmService.create(owner.id, uid(), 'Ops', { org_id: org.id });
         await RealmMember.create({ id: randomUUID(), realm_id: ops.id, member_type: 'user', member_id: bob.id, role: 'operator', created_at: Date.now() } as never);
-        await NotificationService.create_channel({ realm_id: ops.id, name: 'reviewers', destinations: [{ type: 'email', address: 'rev@cliq.test' }] });
+        await NotificationService.create_channel({ realm_id: ops.id, name: 'reviewers', destinations: [{ type: 'channel_ref', name: bob.username }, { type: 'email', address: 'rev@cliq.test' }] });
         await gethugs_reconcile(org.id, partner);
 
         const run_id = `run-${uid()}`;
@@ -107,7 +107,7 @@ describe.skipIf(!configured || !has_postgres)('asking through getHugs, live (loc
         );
         expect(listed.items.map((h) => h.id)).toEqual([row.gethugs_id]);
         expect(listed.items[0]).toMatchObject({ status: 'open', template: { id: 'tpl_approval' } });
-        expect(listed.items[0]!.channels.sort()).toEqual(['all-workspace', bob.email, 'reviewers'].sort());
+        expect(listed.items[0]!.channels.sort()).toEqual(['all-workspace', bob.email].sort());
         expect(listed.items[0]!.requester).toMatch(/run run-/);
 
         // A second Hug of the run, closed by its daemon; then the run ends and the first is cancelled.

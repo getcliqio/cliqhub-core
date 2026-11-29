@@ -40,6 +40,15 @@ import { database_url } from './helpers/control_plane_store.js';
 import { HugBundle, HugEventRow } from '../../src/models/index.js';
 import { NotificationService } from '../../src/services/notification.service.js';
 import { RealmService } from '../../src/services/realm.service.js';
+import { gethugs_notify, gethugs_notify_asked } from '../../src/services/gethugs_notify.js';
+import { hug_channel_warnings } from '../../src/services/hug_channel_check.js';
+import { InAppNotification, NotificationRule } from '../../src/models/index.js';
+import { DELIVERER_BY_PROVIDER } from '../../src/notifications/deliverers/index.js';
+import type { EmailDeliverer } from '../../src/notifications/deliverers/email_deliverer.js';
+import { NoopEmailSender } from '../../src/lib/email/noop_email_sender.js';
+import type { EmailMessage, EmailSender } from '../../src/lib/email/email_sender.js';
+import { use_test_link_env } from '../helpers/link_env.js';
+import { PersonSettingsService } from '../../src/services/person_settings.service.js';
 
 const has_postgres = await postgres_reachable();
 const uid = () => `gk${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
@@ -62,7 +71,10 @@ describe.skipIf(!has_postgres)('asking through getHugs', () => {
         await User.create({ id, username: name, email: `${name}@cliq.test`, display_name: name, status: 'active', role: 'user', password_hash: 'x' } as never);
         return { id, username: name, email: `${name}@cliq.test` };
     }
-    /** An org reconciled into the fake getHugs: owner, Bob (member of realm `ops`), channel `reviewers` in `ops`. */
+    /**
+     * An org reconciled into the fake getHugs: owner, Bob (member of realm `ops`), channel `reviewers` in `ops` — Bob
+     * (a reference to him) and an outside address.
+     */
     async function reconciled_org() {
         const owner = await person();
         const org = await Org.create({ slug: uid(), display_name: 'Ask', status: 'active', owner_id: owner.id, activated_at: new Date() } as never);
@@ -75,7 +87,7 @@ describe.skipIf(!has_postgres)('asking through getHugs', () => {
         await RealmService.create(owner.id, 'default', 'Main', { org_id: org.id });
         const ops = await RealmService.create(owner.id, uid(), 'Ops', { org_id: org.id });
         await RealmMember.create({ id: randomUUID(), realm_id: ops.id, member_type: 'user', member_id: bob.id, role: 'operator', created_at: Date.now() } as never);
-        await NotificationService.create_channel({ realm_id: ops.id, name: 'reviewers', destinations: [{ type: 'email', address: 'rev@cliq.test' }] });
+        await NotificationService.create_channel({ realm_id: ops.id, name: 'reviewers', destinations: [{ type: 'channel_ref', name: bob.username }, { type: 'email', address: 'rev@cliq.test' }] });
         await gethugs_reconcile(org.id, gethugs_partner());
         return { org_id: org.id, realm_id: ops.id, owner_id: owner.id, bob };
     }
@@ -130,7 +142,7 @@ describe.skipIf(!has_postgres)('asking through getHugs', () => {
         expect(out).toEqual({ hug_id, hug_url: `http://app.gethugs.test/hugs/${h.id}` });
         expect(h).toMatchObject({
             template: 'tpl_approval', ref_id: `cliqhub:run:${run_id}`, idempotency_key: hug_id, title: 'Ship it?',
-            channels: ['all-workspace', o.bob.email, 'reviewers'],
+            channels: ['all-workspace', o.bob.email],
             context: { org: o.org_id, realm: o.realm_id, run_id, phase: 'review', iteration: 1 },
         });
         expect(h.requester).toMatch(/· run run-/);
@@ -201,14 +213,175 @@ describe.skipIf(!has_postgres)('asking through getHugs', () => {
         expect(fake.hugs).toHaveLength(1);
     });
 
-    it('refusals come back as today’s 422: an unknown channel, a person who isn’t a workspace member', async () => {
-        await expect(open({ channels: ['nowhere'] })).rejects.toMatchObject({ status_code: 422 });
+    it('refusals are 422, before getHugs is called: an unknown channel; a name leading only outside the realm', async () => {
+        await expect(open({ channels: ['nowhere'] })).rejects.toMatchObject({ status_code: 422, code: 'unknown_channel' });
         const carol = await person();
         await OrgMember.create({ org_id: o.org_id, user_id: carol.id, role: 'member', status: 'active', joined_at: new Date() } as never);
-        await gethugs_reconcile(o.org_id, gethugs_partner()!);
-        await expect(open({ channels: [carol.username] })).rejects.toMatchObject({ status_code: 422, code: 'not_a_member' });
+        await expect(open({ channels: [carol.username] })).rejects.toMatchObject({ status_code: 422, code: 'no_one_can_answer' });
+        expect(fake.calls).not.toContain('hugs/create');
         expect(fake.hugs).toHaveLength(0);
         expect(await Hug.count({ where: { org_id: o.org_id } })).toBe(0);
+    });
+
+    describe('CliqHub tells its people (PLAN-gethugs-partner-notifications.md §2)', () => {
+        let stub: { sent: EmailMessage[]; configured: true; name: string; send: (m: EmailMessage) => Promise<{ message_id: string }> };
+        const email = DELIVERER_BY_PROVIDER.email as EmailDeliverer;
+        let restore_env: () => void = () => {};
+        beforeEach(() => {
+            restore_env = use_test_link_env();
+            stub = { sent: [], configured: true, name: 'stub', async send(m) { this.sent.push(m); return { message_id: `<${this.sent.length}@t>` }; } };
+            email.use_sender(stub as unknown as EmailSender);
+        });
+        afterEach(() => { email.use_sender(new NoopEmailSender()); restore_env(); });
+
+        const items = async (user_id: string, hug_id: string) => (await InAppNotification.findAll({ where: { user_id }, order: [['created_at', 'ASC']], raw: true }))
+            .filter((r) => (JSON.parse(r.payload_json) as { hug_id?: string }).hug_id === hug_id)
+            .map((r) => ({ event: r.event, title: r.title, done: r.done_at != null, url: (JSON.parse(r.payload_json) as { url?: string }).url }));
+        const emailed = (address: string) => stub.sent.filter((m) => m.to.some((t) => t.email === address));
+        const gid = async (hug_id: string) => (await Hug.findByPk(hug_id, { raw: true }))!.gethugs_id;
+        const bob_ref = () => ({ user_id: 'usr_bob', name: 'Bob', external: { source: 'cliqhub', id: `user:${o.bob.id}` } });
+
+        it('asked: each person it asked, in-app with a link to the Hug in CliqHub; the channel’s address; once; not others', async () => {
+            const { hug_id } = await open({ channels: ['reviewers'] });
+            expect(await items(o.bob.id, hug_id)).toEqual([{ event: 'hug.asked', title: 'Hug asked: Ship it?', done: false, url: expect.stringMatching(new RegExp(`/hugs/${hug_id}$`)) }]);
+            expect(emailed('rev@cliq.test')).toHaveLength(1);
+            expect(emailed('rev@cliq.test')[0]!.html).toContain(`/hugs/${hug_id}`);
+            expect(await items(o.owner_id, hug_id)).toEqual([]);
+            await gethugs_notify_asked(hug_id);
+            expect(await items(o.bob.id, hug_id)).toHaveLength(1);
+        });
+
+        it('answered: everyone it asked hears it; the answerer’s items are done; the same event twice tells once', async () => {
+            const { hug_id } = await open({ channels: ['reviewers'] });
+            const answered = { type: 'hug.responded', hug: { id: await gid(hug_id) }, seq: 1, response: { responder: bob_ref() } };
+            await gethugs_notify(answered);
+            await gethugs_notify(answered);
+            expect(await items(o.bob.id, hug_id)).toEqual([
+                expect.objectContaining({ event: 'hug.asked', done: true }),
+                expect.objectContaining({ event: 'hug.answered', title: 'Hug answered: Ship it?' }),
+            ]);
+            expect(emailed('rev@cliq.test')).toHaveLength(2);
+        });
+
+        it('a reminder reaches only who getHugs says hasn’t answered — not the channel’s address', async () => {
+            const ann = await person();
+            await OrgMember.create({ org_id: o.org_id, user_id: ann.id, role: 'member', status: 'active', joined_at: new Date() } as never);
+            await RealmMember.create({ id: randomUUID(), realm_id: o.realm_id, member_type: 'user', member_id: ann.id, role: 'operator', created_at: Date.now() } as never);
+            await gethugs_reconcile(o.org_id, gethugs_partner()!);
+            await NotificationService.create_channel({ realm_id: o.realm_id, name: 'pair', destinations: [{ type: 'channel_ref', name: o.bob.username }, { type: 'channel_ref', name: ann.username }, { type: 'email', address: 'pair@cliq.test' }] });
+            const { hug_id } = await open({ channels: ['pair'] });
+            await gethugs_notify({ id: 'evt_9', type: 'hug.reminded', hug: { id: await gid(hug_id) }, seq: null, unanswered: [{ user_id: 'usr_ann', external: { source: 'cliqhub', id: `user:${ann.id}` } }] });
+            expect((await items(ann.id, hug_id)).map((i) => i.event)).toEqual(['hug.asked', 'hug.reminded']);
+            expect((await items(o.bob.id, hug_id)).map((i) => i.event)).toEqual(['hug.asked']);
+            expect(emailed('pair@cliq.test')).toHaveLength(1); // the ask only
+        });
+
+        it('closed, expired and cancelled tell everyone and mark every item done; a rule sends hug events to its channel too', async () => {
+            const approvals = await NotificationService.create_channel({ realm_id: o.realm_id, name: 'approvals', destinations: [{ type: 'email', address: 'approvals@cliq.test' }] });
+            const now = Date.now();
+            await NotificationRule.create({ id: randomUUID(), realm_id: o.realm_id, org_id: null, team_slug: null, event: 'hug.*', channel_id: approvals.id, priority: 0, created_at: now, updated_at: now } as never);
+            const { hug_id } = await open({ channels: ['reviewers'] });
+            await gethugs_notify({ type: 'hug.closed', hug: { id: await gid(hug_id) }, seq: null, outcome: 'Shipped' });
+            await gethugs_notify({ type: 'hug.closed', hug: { id: await gid(hug_id) }, seq: null, outcome: 'Shipped' });
+            const bob = await items(o.bob.id, hug_id);
+            expect(bob.map((i) => [i.event, i.done])).toEqual([['hug.asked', true], ['hug.closed', false]]);
+            expect(bob[1]!.title).toBe('Hug closed: Ship it?');
+            expect(emailed('approvals@cliq.test').map((m) => m.subject)).toEqual(['[CliqHub] Hug asked: Ship it?', '[CliqHub] Hug closed: Ship it?']);
+
+            const other = await open({ channels: ['reviewers'] });
+            await gethugs_notify({ type: 'hug.cancelled', hug: { id: await gid(other.hug_id) }, seq: 1, reason: 'The run ended' });
+            expect((await items(o.bob.id, other.hug_id)).map((i) => i.event)).toEqual(['hug.asked', 'hug.cancelled']);
+        });
+
+        it('someone who switched an event off doesn’t get it', async () => {
+            await PersonSettingsService.set(o.bob.id, 'all', 'hug.asked', 'off');
+            const { hug_id } = await open({ channels: ['reviewers'] });
+            expect(await items(o.bob.id, hug_id)).toEqual([]);
+        });
+    });
+
+    describe('CliqHub resolves the names into people (PLAN-gethugs-partner-notifications.md §2)', () => {
+        const in_realm = async (p: { id: string }) => {
+            await OrgMember.create({ org_id: o.org_id, user_id: p.id, role: 'member', status: 'active', joined_at: new Date() } as never);
+            await RealmMember.create({ id: randomUUID(), realm_id: o.realm_id, member_type: 'user', member_id: p.id, role: 'operator', created_at: Date.now() } as never);
+            await gethugs_reconcile(o.org_id, gethugs_partner()!); // people are mirrored into getHugs
+        };
+        const sent = () => fake.hugs[fake.hugs.length - 1]!.channels;
+        const row = async (hug_id: string) => (await Hug.findByPk(hug_id, { raw: true }))!;
+
+        it('an org channel, its references resolved in the run’s realm', async () => {
+            const ann = await person();
+            await in_realm(ann);
+            await NotificationService.create_channel({ org_id: o.org_id, name: 'oncall', destinations: [{ type: 'channel_ref', name: ann.username }] } as never);
+            await open({ channels: ['oncall'] });
+            expect(sent()).toEqual([ann.email]);
+        });
+
+        it('references are followed; a channel’s other destinations ask no one; the Hug keeps whom each name reached', async () => {
+            const ann = await person();
+            await in_realm(ann);
+            const team = await NotificationService.create_channel({ realm_id: o.realm_id, name: 'team', destinations: [{ type: 'channel_ref', name: 'reviewers' }, { type: 'channel_ref', name: ann.username }, { type: 'email', address: 'team@cliq.test' }] });
+            const { hug_id } = await open({ channels: ['team', 'All realm members'] });
+            expect(sent().sort()).toEqual(['all-workspace', o.bob.email, ann.email].sort());
+            const audience = (await row(hug_id)).audience;
+            const team_entry = audience.asked.find((a) => a.name === 'team')!;
+            expect(team_entry.user_ids.sort()).toEqual([o.bob.id, ann.id].sort());
+            expect(team_entry.channel_ids).toContain(team.id);
+            expect(audience.asked.find((a) => a.name === 'All realm members')).toMatchObject({ everyone: true, user_ids: [] });
+            expect(audience.emails).toMatchObject({ [o.bob.id]: o.bob.email, [ann.id]: ann.email });
+        });
+
+        it('someone a channel leads to outside the realm isn’t asked, and is recorded; the rest are asked', async () => {
+            const carol = await person();
+            await OrgMember.create({ org_id: o.org_id, user_id: carol.id, role: 'member', status: 'active', joined_at: new Date() } as never);
+            await NotificationService.create_channel({ realm_id: o.realm_id, name: 'mixed', destinations: [{ type: 'channel_ref', name: carol.username }, { type: 'channel_ref', name: o.bob.username }] });
+            const { hug_id } = await open({ channels: ['mixed'] });
+            expect(sent()).toEqual([o.bob.email]);
+            expect((await row(hug_id)).audience.not_asked).toEqual([{ user_id: carol.id, name: carol.username, via: 'mixed' }]);
+            // The run's Hug says so (a warning for now).
+            const left = [{ user_id: carol.id, name: carol.username, via: 'mixed', reason: 'not_in_realm' }];
+            expect((await HugsService.get(hug_id)).not_asked).toEqual(left);
+            const run_id = (await row(hug_id)).run_id;
+            expect((await HugsService.list_for_run({ user_id: o.owner_id, run_id })).hugs[0]!.not_asked).toEqual(left);
+        });
+
+        it('installing a team checks its Hug channel names in the realm: unknown ones, and ones leading outside it', async () => {
+            const carol = await person();
+            await OrgMember.create({ org_id: o.org_id, user_id: carol.id, role: 'member', status: 'active', joined_at: new Date() } as never);
+            const name = `t-${uid()}`.slice(0, 30);
+            const team = await Team.create({ id: randomUUID(), name, scope: 'acme', description: 't', author_id: o.owner_id, license: 'MIT', visibility: 'public', listed: 1, install_count: 0 } as never);
+            const version_id = await publish_version(team.id, '1.0.0', {
+                name: `@acme/${name}`,
+                phases: [
+                    { name: 'review', hug: { channels: ['reviewers', 'devops', '${{ inputs.who }}'] } },
+                    { name: 'approve', hug: { channels: ['All realm members', carol.username] } },
+                    { name: 'build' },
+                ],
+            });
+            expect(await hug_channel_warnings(o.org_id, o.realm_id, [{ team: `@acme/${name}`, version_id }])).toEqual([
+                { team: `@acme/${name}`, phase: 'review', name: 'devops', problem: 'unknown' },
+                { team: `@acme/${name}`, phase: 'approve', name: carol.username, problem: 'not_in_realm', people: [carol.username] },
+            ]);
+        });
+
+        it('a person by username, in the realm; a deactivated one isn’t asked', async () => {
+            await open({ channels: [o.bob.username] });
+            expect(sent()).toEqual([o.bob.email]);
+            const dan = await person();
+            await in_realm(dan);
+            await User.update({ status: 'suspended' } as never, { where: { id: dan.id } });
+            await expect(open({ channels: [dan.username] })).rejects.toMatchObject({ status_code: 422, code: 'unknown_channel' });
+        });
+
+        it('at most 200 people reach getHugs; more is refused before calling it', async () => {
+            const many = Array.from({ length: 201 }, () => ({ id: randomUUID(), username: uid() }));
+            await User.bulkCreate(many.map((p) => ({ id: p.id, username: p.username, email: `${p.username}@cliq.test`, display_name: p.username, status: 'active', role: 'user', password_hash: 'x' })) as never);
+            await OrgMember.bulkCreate(many.map((p) => ({ org_id: o.org_id, user_id: p.id, role: 'member', status: 'active', joined_at: new Date() })) as never);
+            await RealmMember.bulkCreate(many.map((p) => ({ id: randomUUID(), realm_id: o.realm_id, member_type: 'user', member_id: p.id, role: 'operator', created_at: Date.now() })) as never);
+            await NotificationService.create_channel({ realm_id: o.realm_id, name: 'crowd', destinations: many.map((p) => ({ type: 'channel_ref', name: p.username })) });
+            await expect(open({ channels: ['crowd'] })).rejects.toMatchObject({ status_code: 422, code: 'too_many_people' });
+            expect(fake.calls).not.toContain('hugs/create');
+        });
     });
 
     it('getHugs down: 503 (cliqd retries); the token refused: 502; the org not set up yet: 503, and it is marked', async () => {
@@ -502,13 +675,13 @@ describe.skipIf(!has_postgres)('asking through getHugs', () => {
             expect((await Hug.findByPk(hug_id, { raw: true }))!.gethugs_seq).toBe(2);
         });
 
-        it("via comes back in the Hug's cliq channel names (a person's email → their username, all-workspace → the everyone channel it named); others kept", async () => {
+        it("via comes back in the Hug's cliq channel names (a person's email → every name that led to them, all-workspace → the everyone channel it named); others kept", async () => {
             const { hug_id } = await open({ channels: ['All realm members', o.bob.username, 'reviewers'] });
             const event = responded(await g(hug_id), 1, { decision: 'approve' });
-            event.response.via = [o.bob.email, 'all-workspace', 'reviewers', 'not-asked'];
+            event.response.via = [o.bob.email, 'all-workspace', 'not-asked'];
             expect(await gethugs_apply(event)).toBe(true);
             const [first] = await events(hug_id);
-            expect((first!.payload as { response: { via: string[] } }).response.via).toEqual([o.bob.username, 'All realm members', 'reviewers', 'not-asked']);
+            expect((first!.payload as { response: { via: string[] } }).response.via).toEqual([o.bob.username, 'reviewers', 'All realm members', 'not-asked']);
         });
 
         it('Core’s reads (PLAN-gethugs-step6-ui-link.md): the getHugs page, each person’s latest answer, responded', async () => {

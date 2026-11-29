@@ -220,21 +220,15 @@ describe.skipIf(!has_postgres)('getHugs marks', () => {
             expect(await marked(a)).not.toBeNull();
         });
 
-        it('channels: org and realm channels mark; a personal channel does not', async () => {
+        it('channels don’t mark: CliqHub keeps its channels (PLAN-gethugs-partner-notifications.md)', async () => {
             const realm = await RealmService.create(ADMIN, uid(), 'R', { org_id: a });
             await clear(a);
             const dest = [{ type: 'email', config: { to: 'ops@cliq.test' } }];
             const org_channel = await NotificationService.create_channel({ org_id: a, name: `c-${uid()}`, destinations: dest });
-            expect(await marked(a)).not.toBeNull();
-            await clear(a);
             const realm_channel = await NotificationService.create_channel({ realm_id: realm.id, name: `c-${uid()}`, destinations: dest });
-            expect(await marked(a)).not.toBeNull();
-            await clear(a);
             await NotificationService.update_channel({ id: org_channel.id, destinations: [{ type: 'email', config: { to: 'oncall@cliq.test' } }] } as never);
-            expect(await marked(a)).not.toBeNull();
-            await clear(a);
             await NotificationService.remove_channel(realm_channel.id);
-            expect(await marked(a)).not.toBeNull();
+            expect(await marked(a)).toBeNull();
         });
 
         it('memberships from invites, account orgs and removals mark — and nothing when rolled back', async () => {

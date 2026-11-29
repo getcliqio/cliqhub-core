@@ -36,6 +36,15 @@ export interface HugAttachmentRow {
     sha256: string;
 }
 
+/** A Hug's resolved audience (see `services/gethugs_audience.ts`). */
+export interface HugAudienceRow {
+    asked: Array<{ name: string; everyone: boolean; channel_ids: string[]; user_ids: string[] }>;
+    not_asked: Array<{ user_id: string; name: string; via: string }>;
+    emails: Record<string, string>;
+    /** Everyone it asked (cliq user ids): who hears about it. */
+    people?: string[];
+}
+
 export class Hug extends BaseModel {
     declare id: string;
     declare run_id: string;
@@ -72,6 +81,11 @@ export class Hug extends BaseModel {
     declare gethugs_workspace_id: string;
     /** getHugs' last event seq applied to this Hug (PLAN-gethugs-step4-answers.md): an event is applied once. */
     declare gethugs_seq: number;
+    /**
+     * Whom its channel names reached (PLAN-gethugs-partner-notifications.md §2): each name's channels and the realm's
+     * people, everyone or not; who was left out (not members of the realm); people's emails (getHugs' `via`).
+     */
+    declare audience: HugAudienceRow;
 
     static register(sequelize: Sequelize): void {
         Hug.init({
@@ -100,6 +114,7 @@ export class Hug extends BaseModel {
             gethugs_id: { type: DataTypes.TEXT, allowNull: false },
             gethugs_workspace_id: { type: DataTypes.TEXT, allowNull: false },
             gethugs_seq: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0 },
+            audience: { type: DataTypes.JSONB, allowNull: false, defaultValue: { asked: [], not_asked: [], emails: {} } },
         }, { sequelize, schema: 'cliq', tableName: 'hugs', timestamps: false });
     }
 }

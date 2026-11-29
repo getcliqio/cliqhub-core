@@ -2428,7 +2428,8 @@ const HUGS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS cliq."hugs" (
     "closed_at"         TIMESTAMPTZ,
     "gethugs_id"        TEXT NOT NULL,
     "gethugs_workspace_id" TEXT NOT NULL,
-    "gethugs_seq"       INTEGER NOT NULL DEFAULT 0
+    "gethugs_seq"       INTEGER NOT NULL DEFAULT 0,
+    "audience"          JSONB NOT NULL DEFAULT '{"asked": [], "not_asked": [], "emails": {}}'::jsonb
 )`;
 
 /** The requester's event stream, numbered per Hug — what cliqd catches up from (§9.4). */
@@ -2492,12 +2493,17 @@ export async function migrate_hugs_gethugs(sq: Sequelize): Promise<void> {
     await sq.query(`ALTER TABLE cliq."hugs"
         ADD COLUMN IF NOT EXISTS "gethugs_id" TEXT,
         ADD COLUMN IF NOT EXISTS "gethugs_workspace_id" TEXT,
-        ADD COLUMN IF NOT EXISTS "gethugs_seq" INTEGER NOT NULL DEFAULT 0`);
+        ADD COLUMN IF NOT EXISTS "gethugs_seq" INTEGER NOT NULL DEFAULT 0,
+        ADD COLUMN IF NOT EXISTS "audience" JSONB NOT NULL DEFAULT '{"asked": [], "not_asked": [], "emails": {}}'::jsonb`);
     await sq.query(`CREATE UNIQUE INDEX IF NOT EXISTS "hugs_gethugs_id_idx" ON cliq."hugs" ("gethugs_id") WHERE "gethugs_id" IS NOT NULL`);
+    // A Hug's in-app items are marked done when their person answers it or it ends (PLAN-gethugs-partner-notifications.md).
+    await sq.query(`ALTER TABLE cliq."in_app_notifications" ADD COLUMN IF NOT EXISTS "done_at" BIGINT`);
 }
 
 /** Notification events that went with cliqhub's own Hugs — frozen as written (PLAN-gethugs-step8-cutover.md decision 8). */
-const GETHUGS_CUTOVER_REMOVED_EVENTS = ['hug.opened', 'hug.reminded', 'hug.responded', 'hug.closed', 'hug.expired', 'hug.*', 'notification.no_access'] as const;
+// `hug.reminded`, `hug.closed`, `hug.expired` and `hug.*` were removed here too until CliqHub told its people about Hugs
+// again under those names (PLAN-gethugs-partner-notifications.md); the cut-over had run everywhere by then.
+const GETHUGS_CUTOVER_REMOVED_EVENTS = ['hug.opened', 'hug.responded', 'notification.no_access'] as const;
 
 /**
  * The cut-over to getHugs (PLAN-gethugs-step8-cutover.md): every Hug is a getHugs one. Idempotent; each part runs

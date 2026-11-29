@@ -44,6 +44,8 @@ export type InAppNotificationRecord = {
 	severity: string | null;
 	payload: Record<string, unknown>;
 	created_at: number;
+	/** When it stopped needing anything (a Hug's item: its person answered, or the Hug ended); null while it does. */
+	done_at: number | null;
 };
 
 /**
@@ -81,6 +83,7 @@ export class InAppNotificationService {
 		severity: string | null;
 		payload_json: string;
 		created_at: number;
+		done_at?: number | string | null;
 	}): InAppNotificationRecord {
 		// Corrupt JSON must not break the list — fall back to empty object.
 		let payload: Record<string, unknown> = {};
@@ -104,7 +107,23 @@ export class InAppNotificationService {
 			severity: row.severity,
 			payload,
 			created_at: Number(row.created_at),
+			done_at: row.done_at == null ? null : Number(row.done_at),
 		};
+	}
+
+	/**
+	 * Marks a Hug's in-app items done (PLAN-gethugs-partner-notifications.md decision 6): one person's when they answer
+	 * it, everyone's when it ends. Returns how many.
+	 */
+	static async mark_hug_done(hug_id: string, user_id?: string): Promise<number> {
+		const { get_sequelize } = await import('../db/sequelize.js');
+		const [, meta] = await get_sequelize().query(
+			`UPDATE cliq.in_app_notifications SET done_at = :now
+			 WHERE done_at IS NULL AND event LIKE 'hug.%' AND (payload_json::jsonb ->> 'hug_id') = :hug_id
+			 ${user_id ? 'AND user_id = :user_id' : ''}`,
+			{ replacements: { now: Date.now(), hug_id, user_id: user_id ?? null } },
+		) as [unknown, { rowCount?: number } | number];
+		return typeof meta === 'number' ? meta : meta?.rowCount ?? 0;
 	}
 
 	/** Bulk-resolve realm_id → slug for a page of notifications. Single query, no N+1. */

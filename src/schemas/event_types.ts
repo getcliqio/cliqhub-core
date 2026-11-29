@@ -139,6 +139,14 @@ export const EVENT_TYPES = [
 	'user.setup.sent',
 	'user.password_reset.sent',
 	'user.password.changed',
+	// A Hug's life, as getHugs reports it (PLAN-gethugs-partner-notifications.md): CliqHub tells its people, through
+	// its own channels. Raised only by CliqHub, from getHugs' event feed.
+	'hug.asked',
+	'hug.reminded',
+	'hug.answered',
+	'hug.closed',
+	'hug.expired',
+	'hug.cancelled',
 ] as const;
 
 export type EventType = (typeof EVENT_TYPES)[number];
@@ -213,15 +221,21 @@ export const EVENT_TYPE_SEVERITY: Record<EventType, EventSeverity> = {
 	'user.setup.sent': 'info',
 	'user.password_reset.sent': 'info',
 	'user.password.changed': 'info',
+	'hug.asked': 'info',
+	'hug.reminded': 'info',
+	'hug.answered': 'info',
+	'hug.closed': 'info',
+	'hug.expired': 'warn',
+	'hug.cancelled': 'info',
 };
 
 /** Families raised only by CliqHub (org events); clients cannot submit them. */
-const SYSTEM_EVENT_PREFIXES = ['invite.', 'org.', 'user.'] as const;
+const SYSTEM_EVENT_PREFIXES = ['invite.', 'org.', 'user.', 'hug.'] as const;
 
 /** Single event types raised only by CliqHub. */
 const SYSTEM_EVENT_TYPES: ReadonlySet<string> = new Set(['notification.unknown_channel']);
 
-/** True for event types only CliqHub raises (invites, org lifecycle, account emails, unknown channel). */
+/** True for event types only CliqHub raises (invites, org lifecycle, account emails, unknown channel, Hugs). */
 export function is_system_event_type(type: string): boolean {
 	return SYSTEM_EVENT_TYPES.has(type) || SYSTEM_EVENT_PREFIXES.some((prefix) => type.startsWith(prefix));
 }
@@ -241,6 +255,7 @@ export function required_fields_for(type: EventType): readonly string[] {
 	if (type.startsWith('team.')) return ['team'];
 	if (type.startsWith('custom.')) return ['realm_id'];
 	if (type === 'notification.unknown_channel') return ['realm_id'];
+	if (type.startsWith('hug.')) return ['realm_id', 'run_id'];
 	return [];
 }
 

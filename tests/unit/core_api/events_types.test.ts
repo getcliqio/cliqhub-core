@@ -4,18 +4,21 @@ import {
 	EVENT_TYPES,
 	is_event_type,
 	EVENT_TYPE_SEVERITY,
+	is_system_event_type,
 } from '../../../src/schemas/event_types.js';
 
 describe('event types catalog', () => {
-	it('includes core run, phase, team, daemon, realm types; no hug events (getHugs notifies people)', () => {
+	it('includes core run, phase, team, daemon, realm types, and the Hug events CliqHub tells its people', () => {
 		expect(EVENT_TYPES).toContain('run.started');
 		expect(EVENT_TYPES).toContain('phase.timed_out');
 		// Retired (PLAN-notifications-v2 B4.5): a phase that needs a person posts its own Hug to its channels.
 		expect(EVENT_TYPES).not.toContain('hug.review_requested');
 		expect(EVENT_TYPES).not.toContain('phase.input_required');
 		expect(EVENT_TYPES).toContain('phase.resumed');
-		// Hugs are asked in getHugs, which notifies people itself (PLAN-gethugs-step8-cutover.md decision 8).
-		expect(EVENT_TYPES.filter((t) => t.startsWith('hug.'))).toEqual([]);
+		// Hugs are asked in getHugs; CliqHub tells its people, in getHugs' words (PLAN-gethugs-partner-notifications.md).
+		expect(EVENT_TYPES.filter((t) => t.startsWith('hug.'))).toEqual(['hug.asked', 'hug.reminded', 'hug.answered', 'hug.closed', 'hug.expired', 'hug.cancelled']);
+		// Raised only by CliqHub (from getHugs' feed): `events/submit` refuses them.
+		expect(is_system_event_type('hug.asked')).toBe(true);
 		for (const t of ['notification.no_access', 'phase.inputs_supplied']) expect(EVENT_TYPES).not.toContain(t);
 		expect(EVENT_TYPES).toContain('team.published');
 		expect(EVENT_TYPES).toContain('daemon.removed');

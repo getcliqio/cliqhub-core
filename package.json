@@ -13,6 +13,7 @@
         "test:watch": "vitest",
         "test:coverage": "vitest run --coverage",
         "gethugs:sync": "tsc && node --env-file=.env dist/scripts/gethugs_sync.js",
+        "gethugs:delete-channels": "tsc && node --env-file=.env dist/scripts/gethugs_delete_channels.js",
         "gethugs:signin-key": "tsc && node dist/scripts/gethugs_signin_key.js"
     },
     "engines": {

@@ -1,8 +1,8 @@
 /**
  * Marks for the getHugs reconcile (PLAN-gethugs-step2-provisioning.md, sub-step 2).
  *
- * Every write that changes what getHugs mirrors — an org, its members and roles, its people, realms, realm members,
- * channels — marks the org as needing a sync. A mark carries no data: the reconcile (sub-step 3) reads the whole org
+ * Every write that changes what getHugs mirrors — an org, its members and roles, its people, realms, realm members
+ * (not channels: CliqHub keeps its own) — marks the org as needing a sync. A mark carries no data: the reconcile reads the whole org
  * and makes getHugs match, so a mark can't be wrong and marking twice is free. Inside a transaction the mark is
  * written after commit, so a rolled-back write marks nothing and the mark never holds a lock in the caller's
  * transaction. A mark that fails is logged, never thrown: the nightly pass marks every switched org anyway.
@@ -127,6 +127,14 @@ export async function migrate_gethugs_sync(sequelize: ReturnType<typeof get_sequ
             version_id TEXT NOT NULL,
             created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
             PRIMARY KEY (org_id, sha256)
+        )
+    `);
+    // The notices CliqHub raised for getHugs' events (PLAN-gethugs-partner-notifications.md §2): each once, whichever
+    // path brings the event (the feed, the catch-up, a restart that reads a page again).
+    await sequelize.query(`
+        CREATE TABLE IF NOT EXISTS cliq.gethugs_notices (
+            key TEXT PRIMARY KEY,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT now()
         )
     `);
     // Run files and getHugs documents (PLAN-gethugs-step5-files.md): `out` — a run artifact a Hug shows, uploaded once per

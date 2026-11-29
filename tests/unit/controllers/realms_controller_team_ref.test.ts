@@ -12,6 +12,8 @@ vi.mock('../../../src/services/realm.service.js', () => ({ RealmService: {} }));
 vi.mock('../../../src/services/realm_team_list.service.js', () => ({ RealmTeamListService: {} }));
 vi.mock('../../../src/services/dispatch.service.js', () => ({ DispatchService: {} }));
 vi.mock('../../../src/services/org_teams.service.js', () => ({ OrgTeamsService: { ensure_for_realm: vi.fn(async () => undefined) } }));
+const WARNINGS = [{ team: '@acme/claims', phase: 'review', name: 'devops', problem: 'unknown' }];
+vi.mock('../../../src/services/hug_channel_check.js', () => ({ hug_channel_warnings_for_install: vi.fn(async () => WARNINGS) }));
 
 import { RealmController } from '../../../src/controllers/realms_controller.js';
 import { OrgTeamsService } from '../../../src/services/org_teams.service.js';
@@ -26,6 +28,7 @@ const team_list = {
     add: vi.fn(async () => LIST),
     remove: vi.fn(async () => []),
     sync_team: vi.fn(async () => ({ scope: 'acme', slug: 'claims', daemon_results: [] })),
+    tree: vi.fn(async () => []),
 };
 const dispatch = { uninstall_team: vi.fn(async () => ({ daemons: [] })) };
 const controller = new RealmController({} as never, team_list as never, dispatch as never);
@@ -45,7 +48,8 @@ describe('realms/add_team and remove_team by id', () => {
         expect(OrgTeamsService.ensure_for_realm).toHaveBeenCalledWith(expect.anything(), REALM, 'acme', 'claims');
         expect(team_list.add).toHaveBeenCalledWith(REALM, hub_legacy_uuid(1), { team_id: TEAM, version_id: VERSION });
         expect(team_list.sync_team).toHaveBeenCalledWith(REALM, hub_legacy_uuid(1), TEAM, ['o1']);
-        expect(r.json).toHaveBeenCalledWith(expect.objectContaining({ ok: true, team_list: LIST }));
+        // Its Hug channel names, checked in the realm: warnings in the answer (PLAN-gethugs-partner-notifications.md).
+        expect(r.json).toHaveBeenCalledWith(expect.objectContaining({ ok: true, team_list: LIST, hug_channel_warnings: WARNINGS }));
     });
 
     it('add_team without a version: the service records the latest', async () => {

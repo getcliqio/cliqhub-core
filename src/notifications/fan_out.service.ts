@@ -196,6 +196,85 @@ export class NotificationFanOutService {
 		return { status: deliveries.some((d) => d.ok) ? 'dispatched' : 'failed', deliveries };
 	}
 
+	/**
+	 * A Hug's event (PLAN-gethugs-partner-notifications.md §2): CliqHub tells its people, through its own system.
+	 *
+	 * - **The people it asked** (`hugs.audience.people`), each their own way — their personal channel (in-app, email,
+	 *   Slack, webhooks), unless they switched the event off or can't see the realm. A reminder reaches only those getHugs
+	 *   says haven't answered (`payload.unanswered_user_ids`).
+	 * - **The channels it was asked with:** their other destinations (email addresses, Slack, webhooks) — not for
+	 *   reminders. Their people are the people above; their in-app notice isn't written (each person has their own).
+	 * - **Rules** on the event (e.g. `#approvals` for awareness), like any event.
+	 *
+	 * The payload carries `hug_id`; the event's `realm_id` and `run_id` are the Hug's.
+	 */
+	static async notify_hug(event: SubmittedEvent): Promise<NotificationDispatchStatus> {
+		const hug_id = String(event.payload?.hug_id ?? '');
+		const { Hug, NotificationChannel, ChannelDestination } = await import('../models/index.js');
+		const hug = hug_id ? await Hug.findByPk(hug_id, { attributes: ['id', 'audience'], raw: true }) as { id: string; audience: { asked?: Array<{ channel_ids?: string[] }>; people?: string[] } } | null : null;
+		if (!hug) return 'skipped';
+		const reminder = event.type === 'hug.reminded';
+		const asked = hug.audience?.people ?? [];
+		const unanswered = new Set(Array.isArray(event.payload?.unanswered_user_ids) ? (event.payload!.unanswered_user_ids as unknown[]).map(String) : []);
+		const people = reminder ? asked.filter((id) => unanswered.has(id)) : asked;
+
+		const payload = await to_payload(event);
+		const sends = new EventSends();
+		sends.event = event.type;
+		sends.realm_id = event.realm_id?.trim() || null;
+		let delivered = 0;
+		let failed = 0;
+		const count = (ok: boolean) => { if (ok) delivered += 1; else failed += 1; };
+
+		// 1. Rules' channels first (as every event: shared channels before personal copies).
+		if (event.realm_id) {
+			const rule_ids = await NotificationService.resolve_rules({ event: event.type, realm_id: event.realm_id, org_id: event.org_id ? String(event.org_id) : undefined });
+			const channels = await realm_members_for_org_channel(await NotificationService.find_enabled_channels(rule_ids), event.realm_id ?? null);
+			for (const channel of channels) {
+				const owner = (channel as { user_id?: string | null }).user_id;
+				if (owner && (!await sends.may_receive(String(owner)) || await sends.person_off(String(owner)))) continue;
+				const members_way = MEMBERS_CHANNEL_KEYS.has(String((channel as { system_key?: unknown }).system_key ?? ''));
+				let ok = await deliver_destinations(parse_channel_destinations(channel), payload, new Set(), { channel_id: channel.id, sends }, (channel as unknown as { secret: string | null }).secret ?? null);
+				if (members_way && await deliver_to_members_their_way(channel, payload, sends)) ok = true;
+				count(ok);
+			}
+		}
+
+		// 2. The channels it was asked with: their other destinations (not for a reminder).
+		if (!reminder) {
+			const ids = [...new Set((hug.audience?.asked ?? []).flatMap((a) => a.channel_ids ?? []))];
+			for (const channel of ids.length ? await NotificationService.find_enabled_channels(ids) : []) {
+				const outside = parse_channel_destinations(channel).filter((d) => !['cliqhub', 'channel_ref'].includes(d.type));
+				if (!outside.length) continue;
+				count(await deliver_destinations(outside, payload, new Set(), { channel_id: channel.id, sends }, (channel as unknown as { secret: string | null }).secret ?? null));
+			}
+		}
+
+		// 3. Its people, each their own way.
+		if (people.length) {
+			const personal = await NotificationChannel.findAll({
+				where: { user_id: people, enabled: 1 } as never,
+				include: [{ model: ChannelDestination, as: 'destinations_rows' }],
+			});
+			const reached = new Set<string>();
+			for (const pc of personal) {
+				const person = String((pc as { user_id: string }).user_id);
+				reached.add(person);
+				if (!await sends.may_receive(person) || await sends.person_off(person)) continue;
+				count(await deliver_destinations(parse_channel_destinations(pc), payload, new Set(), { channel_id: pc.id, sends }, (pc as unknown as { secret: string | null }).secret ?? null));
+			}
+			// Someone without a personal channel still gets it in-app.
+			for (const person of people) {
+				if (reached.has(person) || !sends.take(`inbox|user|${person}`)) continue;
+				if (!await sends.may_receive(person) || await sends.person_off(person)) continue;
+				count((await deliver_inbox(payload, null, person, 'hug', event.org_id ? String(event.org_id) : '')).ok);
+			}
+		}
+
+		if (delivered === 0 && failed === 0) return 'skipped';
+		return delivered > 0 ? 'dispatched' : 'failed';
+	}
+
 	/** @deprecated Prefer notify_realm / notify_account via family handlers. */
 	static async notify(event: SubmittedEvent): Promise<NotificationDispatchStatus> {
 		return this.notify_realm(event);

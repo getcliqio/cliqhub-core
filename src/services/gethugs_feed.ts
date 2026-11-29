@@ -9,6 +9,7 @@
  */
 
 import { HugsError } from '@gethugs/client';
+import { gethugs_notify, type HugNoticeEvent } from './gethugs_notify.js';
 import { Op, QueryTypes } from 'sequelize';
 
 import { get_sequelize } from '../db/sequelize.js';
@@ -78,7 +79,9 @@ async function catch_up(partner: GethugsPartner, hugs: Array<Pick<Hug, 'org_id' 
                 const cursors = list.slice(i, i + 500).map((h) => ({ hug_id: h.gethugs_id, after_seq: after.get(h.gethugs_id) ?? 0 }));
                 const page = await partner.site.call<HugEvents>('hugs/get_events', { org_id: org.gethugs_id, workspace_id, cursors });
                 for (const e of page.events) {
-                    if (await gethugs_apply(as_feed_event(e.hug_id, e))) applied += 1;
+                    const event = as_feed_event(e.hug_id, e);
+                    if (await gethugs_apply(event)) applied += 1;
+                    await gethugs_notify(event);
                     after.set(e.hug_id, Math.max(after.get(e.hug_id) ?? 0, e.seq));
                 }
                 more = page.has_more && page.events.length > 0;
@@ -151,6 +154,8 @@ export async function run_gethugs_feed(partner: GethugsPartner, opts: { wait_s?:
             }
             for (const event of page.events) {
                 if (await gethugs_apply(event)) result.applied += 1;
+                // CliqHub tells its people (PLAN-gethugs-partner-notifications.md §2), once per event.
+                await gethugs_notify(event as HugNoticeEvent);
                 // Its org's waiting counts may have changed (a Hug opened, answered or ended): ask getHugs again.
                 gethugs_unanswered_forget((event as { org?: { id?: string } }).org?.id);
             }

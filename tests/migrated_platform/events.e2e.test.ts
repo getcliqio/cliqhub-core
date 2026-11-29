@@ -46,7 +46,7 @@ describe.skipIf(!has_postgres)('Events endpoints', () => {
 			.send({});
 		expect(res.status).toBe(200);
 		expect(res.body.ok).toBe(true);
-		expect(res.body.types.filter((t: string) => t.startsWith('hug.'))).toEqual([]);
+		expect(res.body.types.filter((t: string) => t.startsWith('hug.'))).toEqual(['hug.asked', 'hug.reminded', 'hug.answered', 'hug.closed', 'hug.expired', 'hug.cancelled']);
 		expect(res.body.types).toContain('run.started');
 	});
 

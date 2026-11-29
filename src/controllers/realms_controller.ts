@@ -18,6 +18,7 @@
  * Inbound SoT: PascalCase Zod `Realm*Input` in `schemas/realms/types.ts`.
  */
 
+import { hug_channel_warnings_for_install } from '../services/hug_channel_check.js';
 import type { Request, Response } from 'express';
 
 import { OrgTeamsService } from '../services/org_teams.service.js';
@@ -342,7 +343,7 @@ export class RealmController extends BaseController {
      * Add team to the realm set and enqueue install to online daemons (outbox).
      *
      * @param req - Body: {@link RealmTeamRefInput}
-     * @param res - Flat `{ ok: true, team_list, install }`
+     * @param res - Flat `{ ok: true, team_list, install, hug_channel_warnings }` (names its Hugs ask that don't resolve in the realm)
      */
     async add_team(
         req: Request,
@@ -366,8 +367,12 @@ export class RealmController extends BaseController {
             user.org_ids,
         );
 
-        log.info('team_added', { realm_id: body.realm_id, team_id: team.id, scope: team.scope, slug: team.slug });
-        res.json({ ok: true, team_list, install: fanout });
+        // Its Hug channel names, checked in this realm (PLAN-gethugs-partner-notifications.md): warnings, not refusals.
+        const entry = team_list.find((e) => e.team_id === team.id);
+        const warnings = entry ? await hug_channel_warnings_for_install(body.realm_id, entry, await this._team_list.tree(body.realm_id, team.id)) : [];
+
+        log.info('team_added', { realm_id: body.realm_id, team_id: team.id, scope: team.scope, slug: team.slug, hug_channel_warnings: warnings.length });
+        res.json({ ok: true, team_list, install: fanout, hug_channel_warnings: warnings });
     }
 
     /**

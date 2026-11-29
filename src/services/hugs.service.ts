@@ -91,7 +91,20 @@ export interface HugData {
     closed_at: string | null;
     /** The answers, each person's latest, oldest first (answered in getHugs). */
     responses: HugResponseData[];
+    /** People its channels led to who weren't asked — not members of the realm (PLAN-gethugs-partner-notifications.md). */
+    not_asked: HugNotAsked[];
 }
+
+/** Someone a Hug's channel led to who wasn't asked, and the name that led to them. */
+export interface HugNotAsked {
+    user_id: string;
+    name: string;
+    via: string;
+    reason: 'not_in_realm';
+}
+
+const not_asked_of = (hug: Pick<Hug, 'audience'>): HugNotAsked[] =>
+    (hug.audience?.not_asked ?? []).map((n) => ({ user_id: n.user_id, name: n.name, via: n.via, reason: 'not_in_realm' as const }));
 
 /** One row of a run's Hug list. */
 export interface HugListItem {
@@ -118,6 +131,8 @@ export interface HugListItem {
     created_at: number;
     expires_at: number;
     closed_at: number | null;
+    /** People its channels led to who weren't asked — not members of the realm. */
+    not_asked: HugNotAsked[];
 }
 
 /** One event of a Hug's requester stream. */
@@ -215,6 +230,7 @@ export class HugsService {
             created_at: hug.created_at.toISOString(),
             closed_at: hug.closed_at ? hug.closed_at.toISOString() : null,
             responses,
+            not_asked: not_asked_of(hug),
         };
     }
 
@@ -269,6 +285,7 @@ export class HugsService {
                     created_at: row.created_at.getTime(),
                     expires_at: row.expires_at.getTime(),
                     closed_at: row.closed_at ? row.closed_at.getTime() : null,
+                    not_asked: not_asked_of(row),
                 };
             }),
         };

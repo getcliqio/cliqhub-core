@@ -6,7 +6,7 @@
  */
 
 type Ext = { source: string; id: string } | null;
-interface Org { id: string; name: string; status: 'active' | 'suspended'; version: number; external: Ext }
+interface Org { id: string; name: string; status: 'active' | 'suspended'; version: number; external: Ext; notifications: 'gethugs' | 'partner' }
 interface User { id: string; org_id: string; email: string; name: string | null; type: 'person'; status: 'invited' | 'active' | 'deactivated'; role_id: string; external: Ext }
 interface Workspace { id: string; org_id: string; name: string; archived_at: number | null; external: Ext; members: Map<string, string> }
 interface Channel { id: string; org_id: string; workspace_id: string | null; personal_user_id: string | null; name: string; enabled: boolean; archived_at: number | null; external: Ext; version: number }
@@ -335,7 +335,7 @@ export class FakeGethugs {
                     const ws = this.workspaces.find((w) => w.org_id === found.id)!;
                     return { org: found, workspace_id: ws.id, owner_id: this.users.find((u) => u.org_id === found.id && this.role_slug(u.role_id) === 'owner')!.id };
                 }
-                const org: Org = { id: this.id('org'), name: b.name, status: 'active', version: 1, external };
+                const org: Org = { id: this.id('org'), name: b.name, status: 'active', version: 1, external, notifications: b.notifications ?? 'gethugs' };
                 this.orgs.push(org);
                 for (const slug of ['owner', 'admin', 'member']) this.roles.push({ id: this.id('role'), org_id: org.id, slug });
                 const owner = this.add_person(org.id, b.owner_email, b.owner_name ?? null, 'owner', this.ext(b, 'owner_'));
@@ -347,7 +347,7 @@ export class FakeGethugs {
             case 'site/update_org': {
                 const o = this.orgs.find((x) => x.id === b.org_id)!;
                 if (o.version !== b.version) throw new Refused(409, 'version_conflict', 'stale');
-                Object.assign(o, { name: b.name ?? o.name, version: o.version + 1 });
+                Object.assign(o, { name: b.name ?? o.name, notifications: b.notifications ?? o.notifications, version: o.version + 1 });
                 return o;
             }
             case 'site/suspend_org': { const o = this.orgs.find((x) => x.id === b.org_id)!; o.status = 'suspended'; o.version++; return o; }
