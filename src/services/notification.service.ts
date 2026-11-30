@@ -48,6 +48,8 @@ export type ChannelRecord = {
 	locked: boolean;
 	/** Why the channel is locked (null when it isn't). */
 	lock_reason: string | null;
+	/** What the channel is for, in a line (optional). */
+	description: string | null;
 };
 
 /** A rule row on the wire, with its lock state. */
@@ -94,6 +96,7 @@ export class NotificationService {
 		system_key?: string | null;
 		locked?: boolean;
 		lock_reason?: string | null;
+		description?: string | null;
 		destinations_rows?: Array<{ type: string; config: Record<string, unknown>; created_at?: number; id?: string }>;
 	}): ChannelRecord {
 		const dest_rows = sort_destination_rows(row.destinations_rows ?? []);
@@ -115,6 +118,7 @@ export class NotificationService {
 			system_key: row.system_key ?? null,
 			locked: Boolean(row.locked),
 			lock_reason: row.lock_reason ?? null,
+			description: row.description ?? null,
 		};
 	}
 
@@ -391,6 +395,8 @@ export class NotificationService {
 		name: string;
 		destinations: unknown[];
 		enabled?: boolean;
+		/** What the channel is for (optional; blank = none). */
+		description?: string | null;
 	}): Promise<ChannelRecord> {
 		log.debug('create_channel', { name: data.name, realm_id: data.realm_id });
 		const realm_id = data.realm_id?.trim() || null;
@@ -438,6 +444,7 @@ export class NotificationService {
 			realm_id,
 			org_id,
 			name,
+			description: data.description?.trim() || null,
 			enabled: data.enabled === false ? 0 : 1,
 			secret: channel_secret,
 			created_at: now,
@@ -478,6 +485,8 @@ export class NotificationService {
 		name?: string;
 		destinations?: unknown[];
 		enabled?: boolean;
+		/** What the channel is for; null or blank clears it. */
+		description?: string | null;
 	}): Promise<ChannelRecord> {
 		log.debug('update_channel', { id: data.id });
 		const existing = await NotificationService.get_channel_record(data.id);
@@ -525,6 +534,10 @@ export class NotificationService {
 					created_at: now,
 				});
 			}
+		}
+
+		if (data.description !== undefined) {
+			updates.description = data.description?.trim() || null;
 		}
 
 		if (data.enabled !== undefined) {

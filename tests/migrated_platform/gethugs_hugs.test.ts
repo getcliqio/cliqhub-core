@@ -331,6 +331,14 @@ describe.skipIf(!has_postgres)('asking through getHugs', () => {
             expect(audience.emails).toMatchObject({ [o.bob.id]: o.bob.email, [ann.id]: ann.email });
         });
 
+        it('the built-ins by their names — all-realm-members, current-realm-members, all-org-members — ask everyone in the realm, as their labels do', async () => {
+            for (const name of ['all-realm-members', 'current-realm-members', 'all-org-members', 'All org members']) {
+                const { hug_id } = await open({ channels: [name] });
+                expect(sent()).toEqual(['all-workspace']);
+                expect((await row(hug_id)).audience.asked).toEqual([expect.objectContaining({ name, everyone: true })]);
+            }
+        });
+
         it('a channel with external destinations isn’t huggable — directly or through a channel it names: the ask is refused, the realm told (PLAN §R)', async () => {
             await NotificationService.create_channel({ realm_id: o.realm_id, name: 'ops-list', destinations: [{ type: 'channel_ref', name: o.bob.username }, { type: 'email', address: 'ops@cliq.test' }] });
             await NotificationService.create_channel({ realm_id: o.realm_id, name: 'via', destinations: [{ type: 'channel_ref', name: 'ops-list' }] });

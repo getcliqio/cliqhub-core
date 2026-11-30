@@ -60,6 +60,7 @@ export const NotificationChannelsCreateInput = z.object({
     realm_id: z.string().min(1).optional().describe('When set, create a realm channel; omit for an org/account channel'),
     name: channel_name.describe('Unique channel name within the realm or org scope: letters, digits, - and _'),
     destinations: z.array(destination_schema).min(1).describe('One or more delivery destinations (slack_channel, email, webhook, cliqhub, channel_ref, …)'),
+    description: z.string().trim().max(200).optional().describe('What the channel is for, in a line (optional)'),
     enabled: z.boolean().optional().describe('When false, channel is created disabled (default enabled)'),
 }).superRefine((data, ctx) => {
     const has_realm = Boolean(data.realm_id?.trim());
@@ -84,6 +85,7 @@ export const NotificationChannelsUpdateInput = z.object({
         state: z.enum(['on', 'off']).nullable().describe('on / off for you; null = follow the realm and org again'),
     })).max(100).optional().describe('Your own channel only: your on / off per event (the person layer — wins over realm and org for you)'),
     destinations: z.array(destination_schema).min(1).optional().describe('Replace the full destinations list when set'),
+    description: z.string().trim().max(200).nullable().optional().describe('What the channel is for, in a line; null or blank clears it'),
     enabled: z.boolean().optional().describe('Enable or disable the channel'),
 });
 export type NotificationChannelsUpdateInput = z.infer<typeof NotificationChannelsUpdateInput>;
@@ -193,6 +195,7 @@ export const NotificationChannelData = z.object({
 	system_key: z.string().nullable().describe('Stable key of a channel CliqHub seeded (e.g. org.email), else null'),
 	locked: z.boolean().describe('True when the channel cannot be changed or removed (409 locked)'),
 	lock_reason: z.string().nullable().describe('Why the channel is locked'),
+	description: z.string().nullable().optional().describe('What the channel is for, in a line'),
 });
 export type NotificationChannelData = z.infer<typeof NotificationChannelData>;
 

@@ -1434,6 +1434,10 @@ async function backfill_per_user_channels(sq: Sequelize): Promise<void> {
     await migrate_email_to_only(sq);
     await migrate_personal_destinations_per_org(sq);
     await migrate_hug_person_settings(sq);
+    // A channel's optional description (the channels table, 2026-11-30): new channels get it from the model.
+    if (sq.getDialect() === 'postgres') {
+        await sq.query(`ALTER TABLE cliq."notification_channels" ADD COLUMN IF NOT EXISTS "description" TEXT`);
+    }
 }
 
 /**

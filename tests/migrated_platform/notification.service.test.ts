@@ -234,3 +234,16 @@ describe.skipIf(!has_postgres)('NotificationService — Channels', () => {
 		});
 	});
 });
+
+describe.skipIf(!has_postgres)('a channel’s description', () => {
+	it('optional; set on create, changed and cleared on update, returned on read', async () => {
+		await create_test_realm();
+		const ch = await NotificationService.create_channel({ realm_id: shared_realm_id, name: `d-${uid()}`.slice(0, 40), destinations: email_destinations(), description: '  Platform on-call  ' });
+		expect(ch.description).toBe('Platform on-call');
+		expect((await NotificationService.update_channel({ id: ch.id, description: 'Release approvals' })).description).toBe('Release approvals');
+		expect((await NotificationService.update_channel({ id: ch.id, name: `e-${uid()}`.slice(0, 40) })).description).toBe('Release approvals');
+		expect((await NotificationService.update_channel({ id: ch.id, description: '  ' })).description).toBeNull();
+		const plain = await NotificationService.create_channel({ realm_id: shared_realm_id, name: `p-${uid()}`.slice(0, 40), destinations: email_destinations() });
+		expect(plain.description).toBeNull();
+	});
+});

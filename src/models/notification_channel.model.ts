@@ -25,6 +25,8 @@ export class NotificationChannel extends BaseModel {
     declare locked: boolean;
     /** Why the channel is locked, shown next to the lock. */
     declare lock_reason: string | null;
+    /** What the channel is for, in a line (optional; shown in the channels table). */
+    declare description: string | null;
 
     static register(sequelize: Sequelize): void {
         NotificationChannel.init({
@@ -40,6 +42,7 @@ export class NotificationChannel extends BaseModel {
             system_key: { type: DataTypes.TEXT, allowNull: true },
             locked: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false },
             lock_reason: { type: DataTypes.TEXT, allowNull: true },
+            description: { type: DataTypes.TEXT, allowNull: true },
         }, {
             sequelize,
             schema: 'cliq',

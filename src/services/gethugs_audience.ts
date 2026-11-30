@@ -4,7 +4,8 @@
  * CliqHub's channel names. The only namespace the two share is people.
  *
  * Each name, in the run's realm:
- * - "All realm members" / "All org members" (or a built-in members channel) → `all-workspace`;
+ * - `all-realm-members` / `current-realm-members` / `all-org-members` (or their labels "All realm members" / "All org members", or a
+ *   built-in members channel) → `all-workspace`;
  * - a CliqHub channel of the realm (else of the org) → the people it reaches in the realm: its `channel_ref`s followed
  *   as the fan-out follows them — another channel, or a person of that name who is a member of the realm;
  * - an org member's username → that person, when they're a member of the realm;
@@ -19,8 +20,13 @@ import { ORG_IN_APP_CHANNEL_KEY, ORG_REALM_MEMBERS_CHANNEL_KEY, REALM_MEMBERS_CH
 import { has_external } from './huggable.js';
 import { NotificationService, type ChannelRecord } from './notification.service.js';
 
-/** cliq's built-in "everyone" channels; in getHugs only workspace members answer, so both are `all-workspace`. */
-const EVERYONE_NAMES = new Set(['all realm members', 'all org members']);
+/**
+ * cliq's built-in "everyone" channels; in getHugs only workspace members answer, so both are `all-workspace`. Teams
+ * use their names — `all-realm-members` (a realm's own), `current-realm-members` (the org's, for whichever realm it's
+ * used in) and `all-org-members`; the channels table shows them — and the labels ("All realm members") are still
+ * accepted, so teams written with them keep working. For a Hug all of them are the run's realm.
+ */
+const EVERYONE_NAMES = new Set(['all-realm-members', 'current-realm-members', 'all-org-members', 'all realm members', 'all org members']);
 const EVERYONE_KEYS: ReadonlySet<string> = new Set([REALM_MEMBERS_CHANNEL_KEY, ORG_REALM_MEMBERS_CHANNEL_KEY, ORG_IN_APP_CHANNEL_KEY]);
 export const GETHUGS_EVERYONE = 'all-workspace';
 /** The most names getHugs takes on one Hug. */

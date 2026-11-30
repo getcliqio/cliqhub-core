@@ -114,6 +114,7 @@ export class NotificationsController extends BaseController {
                 org_id: null,
                 name: data.name,
                 destinations: data.destinations,
+                description: data.description,
                 enabled: data.enabled,
             });
             log.info('channel_created', { id: channel.id });
@@ -127,6 +128,7 @@ export class NotificationsController extends BaseController {
             org_id: data.org_id!,
             name: data.name,
             destinations: data.destinations,
+            description: data.description,
             enabled: data.enabled,
         });
         log.info('channel_created', { id: channel.id });
