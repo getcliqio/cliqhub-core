@@ -202,8 +202,6 @@ export class NotificationFanOutService {
 	 * - **The people it asked** (`hugs.audience.people`), each their own way — their personal channel (in-app, email,
 	 *   Slack, webhooks), unless they switched the event off or can't see the realm. A reminder reaches only those getHugs
 	 *   says haven't answered (`payload.unanswered_user_ids`).
-	 * - **The channels it was asked with:** their other destinations (email addresses, Slack, webhooks) — not for
-	 *   reminders. Their people are the people above; their in-app notice isn't written (each person has their own).
 	 * - **Rules** on the event (e.g. `#approvals` for awareness), like any event.
 	 *
 	 * The payload carries `hug_id`; the event's `realm_id` and `run_id` are the Hug's.
@@ -240,17 +238,8 @@ export class NotificationFanOutService {
 			}
 		}
 
-		// 2. The channels it was asked with: their other destinations (not for a reminder).
-		if (!reminder) {
-			const ids = [...new Set((hug.audience?.asked ?? []).flatMap((a) => a.channel_ids ?? []))];
-			for (const channel of ids.length ? await NotificationService.find_enabled_channels(ids) : []) {
-				const outside = parse_channel_destinations(channel).filter((d) => !['cliqhub', 'channel_ref'].includes(d.type));
-				if (!outside.length) continue;
-				count(await deliver_destinations(outside, payload, new Set(), { channel_id: channel.id, sends }, (channel as unknown as { secret: string | null }).secret ?? null));
-			}
-		}
-
-		// 3. Its people, each their own way.
+		// 2. Its people, each their own way. (Hugs ask only people: their channels' external destinations, which a huggable
+		// channel can't have, hear nothing — PLAN §R.)
 		if (people.length) {
 			const personal = await NotificationChannel.findAll({
 				where: { user_id: people, enabled: 1 } as never,

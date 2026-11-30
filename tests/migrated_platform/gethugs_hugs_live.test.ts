@@ -82,7 +82,7 @@ describe.skipIf(!configured || !has_postgres)('asking through getHugs, live (loc
         await RealmService.create(owner.id, 'default', 'Main', { org_id: org.id });
         const ops = await RealmService.create(owner.id, uid(), 'Ops', { org_id: org.id });
         await RealmMember.create({ id: randomUUID(), realm_id: ops.id, member_type: 'user', member_id: bob.id, role: 'operator', created_at: Date.now() } as never);
-        await NotificationService.create_channel({ realm_id: ops.id, name: 'reviewers', destinations: [{ type: 'channel_ref', name: bob.username }, { type: 'email', address: 'rev@cliq.test' }] });
+        await NotificationService.create_channel({ realm_id: ops.id, name: 'reviewers', destinations: [{ type: 'channel_ref', name: bob.username }] });
         await gethugs_reconcile(org.id, partner);
 
         const run_id = `run-${uid()}`;

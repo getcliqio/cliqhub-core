@@ -42,6 +42,7 @@ import { NotificationService } from '../../src/services/notification.service.js'
 import { RealmService } from '../../src/services/realm.service.js';
 import { gethugs_notify, gethugs_notify_asked } from '../../src/services/gethugs_notify.js';
 import { hug_channel_warnings } from '../../src/services/hug_channel_check.js';
+import { hug_warnings_for_edit, with_hug_fields } from '../../src/services/huggable.js';
 import { InAppNotification, NotificationRule } from '../../src/models/index.js';
 import { DELIVERER_BY_PROVIDER } from '../../src/notifications/deliverers/index.js';
 import type { EmailDeliverer } from '../../src/notifications/deliverers/email_deliverer.js';
@@ -73,7 +74,7 @@ describe.skipIf(!has_postgres)('asking through getHugs', () => {
     }
     /**
      * An org reconciled into the fake getHugs: owner, Bob (member of realm `ops`), channel `reviewers` in `ops` — Bob
-     * (a reference to him) and an outside address.
+     * (a reference to him): a huggable channel (no external destinations).
      */
     async function reconciled_org() {
         const owner = await person();
@@ -87,7 +88,7 @@ describe.skipIf(!has_postgres)('asking through getHugs', () => {
         await RealmService.create(owner.id, 'default', 'Main', { org_id: org.id });
         const ops = await RealmService.create(owner.id, uid(), 'Ops', { org_id: org.id });
         await RealmMember.create({ id: randomUUID(), realm_id: ops.id, member_type: 'user', member_id: bob.id, role: 'operator', created_at: Date.now() } as never);
-        await NotificationService.create_channel({ realm_id: ops.id, name: 'reviewers', destinations: [{ type: 'channel_ref', name: bob.username }, { type: 'email', address: 'rev@cliq.test' }] });
+        await NotificationService.create_channel({ realm_id: ops.id, name: 'reviewers', destinations: [{ type: 'channel_ref', name: bob.username }] });
         await gethugs_reconcile(org.id, gethugs_partner());
         return { org_id: org.id, realm_id: ops.id, owner_id: owner.id, bob };
     }
@@ -241,11 +242,9 @@ describe.skipIf(!has_postgres)('asking through getHugs', () => {
         const gid = async (hug_id: string) => (await Hug.findByPk(hug_id, { raw: true }))!.gethugs_id;
         const bob_ref = () => ({ user_id: 'usr_bob', name: 'Bob', external: { source: 'cliqhub', id: `user:${o.bob.id}` } });
 
-        it('asked: each person it asked, in-app with a link to the Hug in CliqHub; the channel’s address; once; not others', async () => {
+        it('asked: each person it asked, in-app with a link to the Hug in CliqHub; once; not others', async () => {
             const { hug_id } = await open({ channels: ['reviewers'] });
             expect(await items(o.bob.id, hug_id)).toEqual([{ event: 'hug.asked', title: 'Hug asked: Ship it?', done: false, url: expect.stringMatching(new RegExp(`/hugs/${hug_id}$`)) }]);
-            expect(emailed('rev@cliq.test')).toHaveLength(1);
-            expect(emailed('rev@cliq.test')[0]!.html).toContain(`/hugs/${hug_id}`);
             expect(await items(o.owner_id, hug_id)).toEqual([]);
             await gethugs_notify_asked(hug_id);
             expect(await items(o.bob.id, hug_id)).toHaveLength(1);
@@ -260,7 +259,6 @@ describe.skipIf(!has_postgres)('asking through getHugs', () => {
                 expect.objectContaining({ event: 'hug.asked', done: true }),
                 expect.objectContaining({ event: 'hug.answered', title: 'Hug answered: Ship it?' }),
             ]);
-            expect(emailed('rev@cliq.test')).toHaveLength(2);
         });
 
         it('a reminder reaches only who getHugs says hasn’t answered — not the channel’s address', async () => {
@@ -268,12 +266,11 @@ describe.skipIf(!has_postgres)('asking through getHugs', () => {
             await OrgMember.create({ org_id: o.org_id, user_id: ann.id, role: 'member', status: 'active', joined_at: new Date() } as never);
             await RealmMember.create({ id: randomUUID(), realm_id: o.realm_id, member_type: 'user', member_id: ann.id, role: 'operator', created_at: Date.now() } as never);
             await gethugs_reconcile(o.org_id, gethugs_partner()!);
-            await NotificationService.create_channel({ realm_id: o.realm_id, name: 'pair', destinations: [{ type: 'channel_ref', name: o.bob.username }, { type: 'channel_ref', name: ann.username }, { type: 'email', address: 'pair@cliq.test' }] });
+            await NotificationService.create_channel({ realm_id: o.realm_id, name: 'pair', destinations: [{ type: 'channel_ref', name: o.bob.username }, { type: 'channel_ref', name: ann.username }] });
             const { hug_id } = await open({ channels: ['pair'] });
             await gethugs_notify({ id: 'evt_9', type: 'hug.reminded', hug: { id: await gid(hug_id) }, seq: null, unanswered: [{ user_id: 'usr_ann', external: { source: 'cliqhub', id: `user:${ann.id}` } }] });
             expect((await items(ann.id, hug_id)).map((i) => i.event)).toEqual(['hug.asked', 'hug.reminded']);
             expect((await items(o.bob.id, hug_id)).map((i) => i.event)).toEqual(['hug.asked']);
-            expect(emailed('pair@cliq.test')).toHaveLength(1); // the ask only
         });
 
         it('closed, expired and cancelled tell everyone and mark every item done; a rule sends hug events to its channel too', async () => {
@@ -317,10 +314,10 @@ describe.skipIf(!has_postgres)('asking through getHugs', () => {
             expect(sent()).toEqual([ann.email]);
         });
 
-        it('references are followed; a channel’s other destinations ask no one; the Hug keeps whom each name reached', async () => {
+        it('references are followed; the Hug keeps whom each name reached', async () => {
             const ann = await person();
             await in_realm(ann);
-            const team = await NotificationService.create_channel({ realm_id: o.realm_id, name: 'team', destinations: [{ type: 'channel_ref', name: 'reviewers' }, { type: 'channel_ref', name: ann.username }, { type: 'email', address: 'team@cliq.test' }] });
+            const team = await NotificationService.create_channel({ realm_id: o.realm_id, name: 'team', destinations: [{ type: 'channel_ref', name: 'reviewers' }, { type: 'channel_ref', name: ann.username }] });
             const { hug_id } = await open({ channels: ['team', 'All realm members'] });
             expect(sent().sort()).toEqual(['all-workspace', o.bob.email, ann.email].sort());
             const audience = (await row(hug_id)).audience;
@@ -329,6 +326,16 @@ describe.skipIf(!has_postgres)('asking through getHugs', () => {
             expect(team_entry.channel_ids).toContain(team.id);
             expect(audience.asked.find((a) => a.name === 'All realm members')).toMatchObject({ everyone: true, user_ids: [] });
             expect(audience.emails).toMatchObject({ [o.bob.id]: o.bob.email, [ann.id]: ann.email });
+        });
+
+        it('a channel with external destinations isn’t huggable — directly or through a channel it names: the ask is refused, the realm told (PLAN §R)', async () => {
+            await NotificationService.create_channel({ realm_id: o.realm_id, name: 'ops-list', destinations: [{ type: 'channel_ref', name: o.bob.username }, { type: 'email', address: 'ops@cliq.test' }] });
+            await NotificationService.create_channel({ realm_id: o.realm_id, name: 'via', destinations: [{ type: 'channel_ref', name: 'ops-list' }] });
+            await expect(open({ channels: ['ops-list'] })).rejects.toMatchObject({ status_code: 422, code: 'not_huggable' });
+            await expect(open({ channels: ['reviewers', 'via'] })).rejects.toMatchObject({ status_code: 422, code: 'not_huggable' });
+            expect(fake.calls).not.toContain('hugs/create');
+            const [notices] = await get_sequelize().query("SELECT title FROM cliq.events WHERE type = 'notification.unknown_channel' AND realm_id = :realm_id ORDER BY created_at", { replacements: { realm_id: o.realm_id } });
+            expect((notices as Array<{ title: string }>).map((n) => n.title)).toEqual(expect.arrayContaining(['Can\u2019t ask channel: ops-list'.replace('\u2019', "'"), "Can't ask channel: via"]));
         });
 
         it('someone a channel leads to outside the realm isn’t asked, and is recorded; the rest are asked', async () => {
@@ -345,6 +352,31 @@ describe.skipIf(!has_postgres)('asking through getHugs', () => {
             expect((await HugsService.list_for_run({ user_id: o.owner_id, run_id })).hugs[0]!.not_asked).toEqual(left);
         });
 
+        it('channels say whether they’re huggable, and which installed teams’ Hugs ask them; an edit adding external destinations says what it does (PLAN §R)', async () => {
+            const name = `t-${uid()}`.slice(0, 30);
+            const team = await Team.create({ id: randomUUID(), name, scope: 'acme', description: 't', author_id: o.owner_id, license: 'MIT', visibility: 'public', listed: 1, install_count: 0 } as never);
+            const version_id = await publish_version(team.id, '1.0.0', { name: `@acme/${name}`, phases: [{ name: 'review', hug: { channels: ['reviewers'] } }] });
+            await get_sequelize().query('INSERT INTO cliq.realm_teams (id, realm_id, team_id, version_id, created_at) VALUES (:id, :realm_id, :team_id, :version_id, now())',
+                { replacements: { id: randomUUID(), realm_id: o.realm_id, team_id: team.id, version_id } }).catch(async () => {
+                await RealmTeamListService.add(o.realm_id, o.owner_id, { team_id: team.id, version_id });
+            });
+            const list = await with_hug_fields(await NotificationService.list_channels({ realm_id: o.realm_id }));
+            const reviewers = list.find((c) => c.name === 'reviewers')!;
+            expect(reviewers.huggable).toEqual({ ok: true });
+            expect(reviewers.used_for_hugs).toEqual([expect.objectContaining({ team: `@acme/${name}`, phase: 'review' })]);
+
+            const before = await NotificationService.get_channel(reviewers.id);
+            const after = await NotificationService.update_channel({ id: reviewers.id, destinations: [{ type: 'channel_ref', name: o.bob.username }, { type: 'slack_channel', channel_id: 'C1DEPLOYS' }] });
+            expect(await hug_warnings_for_edit(before as never, after as never)).toEqual([`External destinations make reviewers not huggable: Hugs can't ask it. @acme/${name} asks it.`]);
+            const now = (await with_hug_fields(await NotificationService.list_channels({ realm_id: o.realm_id }))).find((c) => c.name === 'reviewers')!;
+            expect(now.huggable).toEqual({ ok: false, reason: 'Has external destinations (email, Slack channels or webhooks)' });
+            // Unused channels are warned too; an edit that adds nothing external says nothing.
+            const spare = await NotificationService.create_channel({ realm_id: o.realm_id, name: 'spare', destinations: [{ type: 'channel_ref', name: o.bob.username }] });
+            const spare_after = await NotificationService.update_channel({ id: spare.id, destinations: [{ type: 'email', address: 'x@cliq.test' }] });
+            expect(await hug_warnings_for_edit(spare as never, spare_after as never)).toEqual(["External destinations make spare not huggable: Hugs can't ask it."]);
+            expect(await hug_warnings_for_edit(spare_after as never, spare_after as never)).toEqual([]);
+        });
+
         it('installing a team checks its Hug channel names in the realm: unknown ones, and ones leading outside it', async () => {
             const carol = await person();
             await OrgMember.create({ org_id: o.org_id, user_id: carol.id, role: 'member', status: 'active', joined_at: new Date() } as never);
@@ -355,12 +387,17 @@ describe.skipIf(!has_postgres)('asking through getHugs', () => {
                 phases: [
                     { name: 'review', hug: { channels: ['reviewers', 'devops', '${{ inputs.who }}'] } },
                     { name: 'approve', hug: { channels: ['All realm members', carol.username] } },
+                    { name: 'notify', hug: { channels: ['loud', 'empty'] } },
                     { name: 'build' },
                 ],
             });
+            await NotificationService.create_channel({ realm_id: o.realm_id, name: 'loud', destinations: [{ type: 'channel_ref', name: o.bob.username }, { type: 'webhook', url: 'https://hooks.example.test/x' }] });
+            await NotificationService.create_channel({ realm_id: o.realm_id, name: 'empty', destinations: [{ type: 'cliqhub' }] });
             expect(await hug_channel_warnings(o.org_id, o.realm_id, [{ team: `@acme/${name}`, version_id }])).toEqual([
                 { team: `@acme/${name}`, phase: 'review', name: 'devops', problem: 'unknown' },
                 { team: `@acme/${name}`, phase: 'approve', name: carol.username, problem: 'not_in_realm', people: [carol.username] },
+                { team: `@acme/${name}`, phase: 'notify', name: 'loud', problem: 'not_huggable' },
+                { team: `@acme/${name}`, phase: 'notify', name: 'empty', problem: 'no_one' },
             ]);
         });
 

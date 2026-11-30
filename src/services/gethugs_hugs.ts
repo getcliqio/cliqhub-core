@@ -236,6 +236,16 @@ export async function gethugs_create(input: GethugsCreateInput, partner: Gethugs
         }
         throw ApiError.unprocessable(`Unknown channel ${audience.unknown.map((n) => `'${n}'`).join(', ')} — no channel or member of that name here`, 'unknown_channel');
     }
+    // Only internal channels can be asked (PLAN §R): one with external destinations refuses the ask, as an unknown name does.
+    if (audience.not_huggable.length) {
+        for (const name of audience.not_huggable) {
+            await raise_unknown_channel({
+                realm_id: input.realm_id, name, reason: 'not_huggable', source: 'reviewers', for_event: 'hug.opened',
+                run_id: input.run_id, phase: input.phase, daemon_id: input.daemon_id,
+            });
+        }
+        throw ApiError.unprocessable(`${audience.not_huggable.map((n) => `'${n}'`).join(', ')} can't be asked: a Hug asks people, and ${audience.not_huggable.length === 1 ? 'it has' : 'they have'} external destinations (email, Slack channels or webhooks)`, 'not_huggable');
+    }
     if (audience.send.length > GETHUGS_MAX_NAMES) {
         throw ApiError.unprocessable(`This hug reaches ${audience.send.length} people; a Hug can ask at most ${GETHUGS_MAX_NAMES}`, 'too_many_people');
     }

@@ -10,6 +10,7 @@
  * - Id-keyed mutate: load row → authz; no soft header org gate.
  */
 
+import { hug_warnings_for_edit, with_hug_fields } from '../services/huggable.js';
 import { ApiError } from '../lib/api_error.js';
 import { BaseController } from './base_controller.js';
 import { get_logger } from '../lib/log.js';
@@ -77,7 +78,8 @@ export class NotificationsController extends BaseController {
                 org_id: body.org_id,
                 query: body.query,
             });
-            this.ok(res, body.enabled === true ? channels.filter((ch) => ch.enabled) : channels);
+            // Whether each can be asked by a Hug, and which installed teams ask it (PLAN-gethugs-partner-notifications.md §R).
+            this.ok(res, await with_hug_fields(body.enabled === true ? channels.filter((ch) => ch.enabled) : channels) as never);
             return;
         }
 
@@ -88,7 +90,7 @@ export class NotificationsController extends BaseController {
             return;
         }
         const channels = await NotificationService.list_channels({ realm_id, query: body.query });
-        this.ok(res, body.enabled === true ? channels.filter((ch) => ch.enabled) : channels);
+        this.ok(res, await with_hug_fields(body.enabled === true ? channels.filter((ch) => ch.enabled) : channels) as never);
     }
 
     /**
@@ -154,7 +156,7 @@ export class NotificationsController extends BaseController {
         }
         const updated = Object.keys(change).length > 1 ? await NotificationService.update_channel(change) : existing;
         log.info('channel_updated', { id: data.id });
-        this.ok(res, updated);
+        this.ok(res, { ...updated, hug_warnings: await hug_warnings_for_edit(existing, updated) } as never);
     }
 
     /**

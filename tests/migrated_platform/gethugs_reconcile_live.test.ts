@@ -90,7 +90,8 @@ describe.skipIf(!configured || !has_postgres)('the getHugs reconcile, live (loca
 
         const first = await gethugs_reconcile(org.id, partner);
         expect(first.gethugs_org_id).toMatch(/^org_/);
-        expect(first.report.map((r) => r.reason)).toEqual(['invalid_request']);
+        // Channels stay CliqHub's (PLAN-gethugs-partner-notifications.md): nothing of theirs is sent, so nothing is refused.
+        expect(first.report).toEqual([]);
 
         const g_org = first.gethugs_org_id!;
         const read = <T>(path: string, body: object) => partner.site.call<T>(path, body);
@@ -102,8 +103,8 @@ describe.skipIf(!configured || !has_postgres)('the getHugs reconcile, live (loca
         const ops_members = (await read<{ items: Array<{ role: string }> }>('workspaces/get_members', { org_id: g_org, workspace_id: ops_ws.id })).items;
         expect(ops_members.map((m) => m.role).sort()).toEqual(['admin', 'admin']); // the owner (its creator) and the org admin
 
-        // Nothing changed: only the refused Slack URL is tried again.
-        expect((await gethugs_reconcile(org.id, partner)).writes).toHaveLength(1);
+        // Nothing changed: nothing written.
+        expect((await gethugs_reconcile(org.id, partner)).writes).toEqual([]);
 
         await Org.update({ status: 'deleted', deleted_at: new Date() } as never, { where: { id: org.id } });
         expect((await gethugs_reconcile(org.id, partner)).writes).toEqual([`site/suspend_org org:${org.id}`]);

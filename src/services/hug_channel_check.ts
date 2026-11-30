@@ -18,16 +18,19 @@ export interface HugChannelWarning {
     team: string;
     phase: string;
     name: string;
-    /** `unknown`: no channel or member of that name in the realm; `not_in_realm`: it leads to people outside it. */
-    problem: 'unknown' | 'not_in_realm';
+    /**
+     * `unknown`: no channel or member of that name in the realm; `not_in_realm`: it leads to people outside it;
+     * `not_huggable`: it has external destinations (PLAN §R); `no_one`: it reaches no one who can answer.
+     */
+    problem: 'unknown' | 'not_in_realm' | 'not_huggable' | 'no_one';
     /** `not_in_realm`: who. */
     people?: string[];
 }
 
-type Phase = { name?: unknown; hug?: { channels?: unknown } | null; review?: { reviewers?: Array<{ channels?: unknown }> } | null };
+export type Phase = { name?: unknown; hug?: { channels?: unknown } | null; review?: { reviewers?: Array<{ channels?: unknown }> } | null };
 
 /** The channel names one phase's Hugs ask, as written (run-time names skipped). */
-function phase_names(phase: Phase): string[] {
+export function phase_names(phase: Phase): string[] {
     const raw = [
         ...(Array.isArray(phase.hug?.channels) ? phase.hug!.channels : []),
         ...(Array.isArray(phase.review?.reviewers) ? phase.review!.reviewers.flatMap((r) => (Array.isArray(r?.channels) ? r.channels : [])) : []),
@@ -61,6 +64,10 @@ export async function hug_channel_warnings(
                 const by_via = new Map<string, string[]>();
                 for (const n of audience.not_asked) by_via.set(n.via, [...(by_via.get(n.via) ?? []), n.name]);
                 for (const [name, people] of by_via) out.push({ team: v.team, phase: phase_name, name, problem: 'not_in_realm', people });
+                for (const name of audience.not_huggable) out.push({ team: v.team, phase: phase_name, name, problem: 'not_huggable' });
+                for (const a of audience.asked) {
+                    if (!a.everyone && !a.user_ids.length && !by_via.has(a.name) && !audience.not_huggable.includes(a.name)) out.push({ team: v.team, phase: phase_name, name: a.name, problem: 'no_one' });
+                }
             }
         }
     } catch (err) {

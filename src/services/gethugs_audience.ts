@@ -16,6 +16,7 @@
 import { Op } from 'sequelize';
 
 import { ORG_IN_APP_CHANNEL_KEY, ORG_REALM_MEMBERS_CHANNEL_KEY, REALM_MEMBERS_CHANNEL_KEY } from '../notifications/defaults.js';
+import { has_external } from './huggable.js';
 import { NotificationService, type ChannelRecord } from './notification.service.js';
 
 /** cliq's built-in "everyone" channels; in getHugs only workspace members answer, so both are `all-workspace`. */
@@ -53,6 +54,8 @@ export interface HugAudience {
     not_asked: NotAsked[];
     /** Names that matched nothing. */
     unknown: string[];
+    /** Names that lead to a channel with external destinations: not huggable (PLAN §R) — they ask no one. */
+    not_huggable: string[];
     /** Everyone it asks: the people the names reached, and every active member of the realm for `all-workspace`. */
     people: string[];
     /** Each person's email, by user id (for `via` back to names). */
@@ -125,6 +128,8 @@ export async function resolve_hug_audience(org_id: string, realm_id: string, nam
             into.everyone = true;
             return;
         }
+        // A channel with external destinations (email, Slack channels, webhooks) isn't huggable (PLAN §R).
+        if (has_external(c.destinations)) external.add(via);
         if (!into.channel_ids.includes(c.id)) into.channel_ids.push(c.id);
         for (const d of c.destinations) {
             if (d.type !== 'channel_ref') continue;
@@ -142,6 +147,7 @@ export async function resolve_hug_audience(org_id: string, realm_id: string, nam
     const asked: AskedName[] = [];
     const not_asked: NotAsked[] = [];
     const unknown: string[] = [];
+    const external = new Set<string>();
     for (const raw of names) {
         const name = raw.trim();
         if (!name || asked.some((a) => a.name === name) || unknown.includes(name)) continue;
@@ -172,6 +178,7 @@ export async function resolve_hug_audience(org_id: string, realm_id: string, nam
         send: [...send],
         asked,
         not_asked,
+        not_huggable: [...external],
         people: [...people_ids],
         unknown,
         emails,
