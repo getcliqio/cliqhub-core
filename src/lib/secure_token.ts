@@ -9,9 +9,12 @@
  *     `TOKEN_ENCRYPTION_KEY`, so reminders and "send again" can rebuild the
  *     same link at delivery time.
  *
- * Neither the token nor a link built from it is ever logged, stored in an
- * event row or returned by the API; the only exception is the `invite_url` /
- * `setup_url` / `reset_url` a response carries when the email could not be sent.
+ * Neither the token nor a link built from it is ever logged or stored in an
+ * event row. The API returns a link only to the people allowed to send it:
+ * `invite_url` to whoever invites (invitations/create, every time, so they can
+ * share it themselves) and to the admins who manage a target's invites (a pending
+ * invite's `invite_url` in invitations/get and get_by_id); `setup_url` /
+ * `reset_url` when their email could not be sent.
  *
  * The encrypted form is `v1.<iv>.<tag>.<ciphertext>`, each part base64url.
  */

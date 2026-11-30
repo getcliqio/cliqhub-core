@@ -97,6 +97,29 @@ export interface InviteListItem {
     expires_at: string;
     deliveries: Array<{ kind: 'sent' | 'reminder'; sent_at: string; email_sent: boolean; provider_message_id: string | null }>;
     created_at: string;
+    /** A pending invite's accept link, for the admin to share (null once it is no longer pending). */
+    invite_url: string | null;
+}
+
+/** Whether the same email has another pending, unexpired invite to the same org or realm. */
+async function has_newer_open_invite(invite: InviteRecord, now: Date): Promise<boolean> {
+    const scope = invite.target === 'org' ? { org_id: invite.org_id } : { realm_id: invite.realm_id };
+    const open = await invite_model(invite.table).findOne({
+        where: { ...scope, email: invite.email, status: 'pending', expires_at: { [Op.gt]: now }, id: { [Op.ne]: invite.id } } as WhereOptions,
+        attributes: ['id'],
+        raw: true,
+    });
+    return Boolean(open);
+}
+
+/** An invite's accept link, rebuilt from its stored token; null when it can't be (no stored token). Never logged. */
+async function accept_url_of(invite: InviteRecord): Promise<string | null> {
+    try {
+        return (await resolve_delivery_links(invite_link(invite))).accept_url ?? null;
+    } catch (err) {
+        log.warn('invite_url_unavailable', { invite_id: invite.id, error: err instanceof Error ? err.message : String(err) });
+        return null;
+    }
 }
 
 /**
@@ -327,17 +350,13 @@ export class InvitationsService {
 
     /**
      * Waits for a sent invite's event (only after its transaction returned)
-     * and returns `email_sent`, plus `invite_url` when the email did not go out.
+     * and returns `email_sent` and the invite's link (`invite_url`), whether or not
+     * the email went out: the inviter can share it themselves. null only when the
+     * link can't be rebuilt (an invite with no stored token).
      */
     async delivery_outcome(sent: SentInvite): Promise<{ email_sent: boolean; invite_url: string | null }> {
         const { email_sent } = await sent.event.result;
-        if (email_sent) return { email_sent, invite_url: null };
-        try {
-            return { email_sent, invite_url: (await resolve_delivery_links(invite_link(sent.invite))).accept_url ?? null };
-        } catch (err) {
-            log.warn('invite_url_unavailable', { invite_id: sent.invite.id, error: err instanceof Error ? err.message : String(err) });
-            return { email_sent, invite_url: null };
-        }
+        return { email_sent, invite_url: await accept_url_of(sent.invite) };
     }
 
     // ─── Read ────────────────────────────────────────────────────────
@@ -438,6 +457,9 @@ export class InvitationsService {
             list.push({ kind: action, sent_at: to_date(d.sent_at).toISOString(), email_sent: Boolean(d.ok), provider_message_id: d.provider_message_id ?? null });
             sent_by_invite.set(String(d.subject_id), list);
         }
+        // Pending invites carry their link for the admin to share (callers checked they manage these invites).
+        const urls = new Map<string, string | null>();
+        await Promise.all(invites.filter((i) => effective_status(i, now) === 'pending').map(async (i) => { urls.set(i.id, await accept_url_of(i)); }));
         return invites.map((i) => ({
             invite_id: i.id,
             email: i.email,
@@ -450,6 +472,7 @@ export class InvitationsService {
             expires_at: i.expires_at.toISOString(),
             deliveries: sent_by_invite.get(i.id) ?? [],
             created_at: i.created_at.toISOString(),
+            invite_url: urls.get(i.id) ?? null,
         }));
     }
 
@@ -501,10 +524,14 @@ export class InvitationsService {
         if (!invite) throw new ApiError('not_found', 'Invite not found', 404);
         const ctx = await load_context(invite);
         const holder = await User.findOne({ where: { email: invite.email }, attributes: ['status', 'deleted_at'], raw: true });
+        const now = new Date();
+        const status = effective_status(invite, now);
         return {
             invite_id: invite.id,
             kind: invite_kind(invite.target, invite.role),
-            status: effective_status(invite, new Date()),
+            status,
+            // A closed link whose person has a newer open invite to the same org / realm: the page sends them to that email.
+            newer_invite_pending: status !== 'pending' && status !== 'accepted' && await has_newer_open_invite(invite, now),
             org: { slug: ctx.org.slug, display_name: ctx.org.display_name },
             realm: ctx.realm ? { slug: ctx.realm.slug, display_name: ctx.realm.name } : null,
             role: invite.role,

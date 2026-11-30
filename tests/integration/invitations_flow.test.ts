@@ -163,7 +163,7 @@ describe.skipIf(!has_postgres)('invitations, orgs/new and the invite sweep', () 
             const preview = await post('/v1/invitations/get_by_token', null, { token });
             expect(preview.status).toBe(200);
             expect(preview.body.data).toEqual({
-                invite_id: owner_invite.invite_id, kind: 'owner', status: 'pending',
+                invite_id: owner_invite.invite_id, kind: 'owner', status: 'pending', newer_invite_pending: false,
                 org: { slug, display_name: 'Owner New' }, realm: null, role: 'owner',
                 inviter: { display_name: expect.any(String) }, invitee_email: email, account_exists: false,
                 expires_at: owner_invite.expires_at,
@@ -324,7 +324,9 @@ describe.skipIf(!has_postgres)('invitations, orgs/new and the invite sweep', () 
                 inviter: { id: s.user.adam, display_name: expect.any(String) }, send_count: 2,
             });
             expect(item.deliveries).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'sent', email_sent: true, provider_message_id: '<m1@relay.test>' })]));
-            expect(JSON.stringify(listed.body)).not.toContain(token);
+            // A pending invite carries its link for the admin to share; the token appears nowhere else.
+            expect(token_from_invite_url(item.invite_url as string)).toBe(token);
+            expect(JSON.stringify({ ...listed.body, data: { ...listed.body.data, invites: (listed.body.data.invites as Array<Record<string, unknown>>).map(({ invite_url: _u, ...rest }) => rest) } })).not.toContain(token);
             expect(JSON.stringify(listed.body)).not.toContain('token_hash');
 
             const by_id = await post('/v1/invitations/get_by_id', s.token.adam, { invite_id });
@@ -355,7 +357,7 @@ describe.skipIf(!has_postgres)('invitations, orgs/new and the invite sweep', () 
             const page = await post('/v1/orgs/get_by_id', s.token.adam, { org_id: s.acme });
             expect((page.body.data.members as Array<{ user_id: string }>).some((m) => m.user_id === invited.id)).toBe(false);
 
-            expect((await post('/v1/invitations/get_by_token', null, { token })).body.data.status).toBe('revoked');
+            expect((await post('/v1/invitations/get_by_token', null, { token })).body.data).toMatchObject({ status: 'revoked', newer_invite_pending: false });
             const accept = await post('/v1/invitations/accept', null, { token, decision: 'accept', username: uniq('r'), password });
             expect(accept.status).toBe(409);
             expect(accept.body).toMatchObject({ code: 'not_pending', details: { status: 'revoked' } });
@@ -363,6 +365,13 @@ describe.skipIf(!has_postgres)('invitations, orgs/new and the invite sweep', () 
             expect(twice.status).toBe(409);
             expect(twice.body).toMatchObject({ code: 'not_pending', details: { status: 'revoked' } });
             expect(await event_types(invite_id)).toEqual(['invite.org.sent', 'invite.org.revoked']);
+
+            // Invited again after the revoke: the old link says a newer invite is waiting (the page points to that email).
+            const again = await invite(s.token.adam, { target_type: 'org', org_id: s.acme, email });
+            expect(again.body.data.invite_id).not.toBe(invite_id);
+            expect((await post('/v1/invitations/get_by_token', null, { token })).body.data).toMatchObject({ status: 'revoked', newer_invite_pending: true });
+            expect((await post('/v1/invitations/get_by_token', null, { token: token_from_invite_url(again.body.data.invite_url) })).body.data)
+                .toMatchObject({ status: 'pending', newer_invite_pending: false });
         });
 
         it('decline removes the pending membership and raises declined', async () => {
@@ -514,15 +523,16 @@ describe.skipIf(!has_postgres)('invitations, orgs/new and the invite sweep', () 
             expect((await invite(s.token.olivia, { target_type: 'realm', realm_id: s.A1, email: u.email })).body).toMatchObject({ code: 'already_member' });
         });
 
-        it('when the Email channel sends the invite there is no invite_url', async () => {
+        it('when the Email channel sends the invite the inviter still gets the same link, to share themselves', async () => {
             const spy = vi.spyOn(email_deliverer, 'deliver_message').mockResolvedValue({ sent: true, provider_message_id: '<m2@relay.test>', error: null });
             const email = new_email('mail');
             const res = await invite(s.token.adam, { target_type: 'org', org_id: s.acme, email });
             expect(res.status).toBe(200);
-            expect(res.body.data).toMatchObject({ email_sent: true, invite_url: null });
+            expect(res.body.data).toMatchObject({ email_sent: true });
             const to_invitee = spy.mock.calls.map((c) => c[0]).find((i) => i.to.email === email)!;
             expect(to_invitee).toMatchObject({ event: 'invite.org.sent', subject: { type: 'invite', id: res.body.data.invite_id } });
             expect(to_invitee.links.accept_url).toMatch(new RegExp(`^${TEST_PUBLIC_APP_URL}/invite/`));
+            expect(res.body.data.invite_url).toBe(to_invitee.links.accept_url);
         });
     });
 
