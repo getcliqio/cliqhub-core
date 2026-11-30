@@ -659,7 +659,7 @@ export class RunService {
         const sort_by = filters?.sort_by ?? default_sort_by;
 
         // Map logical sort key -> Sequelize order clause.
-        // `last_updated_at` = COALESCE(completed_at, started_at) — no dedicated
+        // `last_updated_at` = now for a live run, else COALESCE(completed_at, started_at) — no dedicated
         // column yet; expressed as literal so it sorts consistently across
         // Postgres/sqlite without new schema.
         const order: any[] = (() => {
@@ -669,8 +669,11 @@ export class RunService {
             if (sort_by === 'state') return [['state', sort_dir], ['started_at', 'DESC'], ['run_id', 'ASC']];
             if (sort_by === 'team') return [['team', 'slug', sort_dir], ['started_at', 'DESC'], ['run_id', 'ASC']];
             if (sort_by === 'started_at') return [['started_at', sort_dir], ['run_id', 'ASC']];
+            // A live run (running or waiting for input) counts as active now, so a resumed run is not left at its old
+            // start time below its own new sub-runs (seen 30 Nov); live runs among themselves: newest start first.
+            const live_now = seq.literal(`CASE WHEN "Run"."state" IN ('running', 'awaiting_input') THEN ${Number(Date.now())} END`);
             return [
-                [seq.fn('COALESCE', seq.col('Run.completed_at'), seq.col('Run.started_at')), sort_dir],
+                [seq.fn('COALESCE', live_now, seq.col('Run.completed_at'), seq.col('Run.started_at')), sort_dir],
                 ['started_at', 'DESC'],
                 ['run_id', 'ASC'],
             ];

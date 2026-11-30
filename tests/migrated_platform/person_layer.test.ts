@@ -255,4 +255,19 @@ describe.skipIf(!has_postgres)('the person layer; who started a run', () => {
 		expect((await row(old)).state).toBe('failed');
 		await InAppNotification.destroy({ where: { id: note.id } });
 	});
+
+	it('default runs order: a live run (a resumed one too) comes before finished ones, whatever its old start', async () => {
+		const amy = await person();
+		const realm_id = await realm_with([amy]);
+		const resumed = await run_by(realm_id, amy.id);   // started long ago, running again
+		const sub = await run_by(realm_id, amy.id, resumed);
+		const done = await run_by(realm_id, amy.id);
+		const t0 = Date.now() - 3_600_000;
+		await Run.update({ started_at: t0, state: 'running', completed_at: null } as never, { where: { run_id: resumed } });
+		await Run.update({ started_at: t0 + 1_800_000, state: 'completed', completed_at: t0 + 1_900_000 } as never, { where: { run_id: sub } });
+		await Run.update({ started_at: t0 + 600_000, state: 'completed', completed_at: t0 + 2_000_000 } as never, { where: { run_id: done } });
+
+		const { runs } = await RunService.list_recent(10, undefined, { realm_id, site_admin: true });
+		expect(runs.map((r: { run_id: string }) => r.run_id)).toEqual([resumed, done, sub]);
+	});
 });
