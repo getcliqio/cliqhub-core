@@ -7,7 +7,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { Request, Response } from 'express';
 
 vi.mock('../../../src/services/run.service.js', () => ({
-    RunService: { create: vi.fn().mockResolvedValue('run-1') },
+    RunService: { create: vi.fn().mockResolvedValue('run-1'), get: vi.fn().mockResolvedValue(null) },
 }));
 vi.mock('../../../src/services/realm.service.js', () => ({
     RealmService: { assert_daemon_in_realm: vi.fn().mockResolvedValue(undefined), list_realms_for_daemon: vi.fn() },
@@ -42,7 +42,7 @@ async function create(auth: AuthContext, b: Record<string, unknown>) {
 }
 
 describe('RunController.create started_by', () => {
-    beforeEach(() => vi.clearAllMocks());
+    beforeEach(() => { vi.clearAllMocks(); vi.mocked(RunService.get).mockResolvedValue(null as never); });
 
     it('no sender: the token owner, as before', async () => {
         expect(await create(daemon_auth, body())).toBe(OWNER);
@@ -66,5 +66,21 @@ describe('RunController.create started_by', () => {
         vi.mocked(visible_realm_ids).mockResolvedValue([REALM]);
         expect(await create(pat_auth, body({ started_by_user_id: SENDER }))).toBe(OWNER);
         expect(visible_realm_ids).not.toHaveBeenCalledWith(SENDER, expect.anything());
+    });
+
+    it('a sub-team run takes its main run\'s starter, not the daemon token\'s owner', async () => {
+        vi.mocked(RunService.get).mockResolvedValue({ started_by: SENDER, realm_id: REALM } as never);
+        expect(await create(daemon_auth, body({ parent_run_id: hub_legacy_uuid(50), parent_phase: 'build' }))).toBe(SENDER);
+        expect(RunService.get).toHaveBeenCalledWith(hub_legacy_uuid(50));
+    });
+
+    it('a parent with no starter falls back to the usual rule', async () => {
+        vi.mocked(RunService.get).mockResolvedValue({ started_by: null, realm_id: REALM } as never);
+        expect(await create(daemon_auth, body({ parent_run_id: hub_legacy_uuid(50) }))).toBe(OWNER);
+    });
+
+    it('a parent in another realm is not trusted', async () => {
+        vi.mocked(RunService.get).mockResolvedValue({ started_by: SENDER, realm_id: hub_legacy_uuid(31) } as never);
+        expect(await create(daemon_auth, body({ parent_run_id: hub_legacy_uuid(50) }))).toBe(OWNER);
     });
 });
