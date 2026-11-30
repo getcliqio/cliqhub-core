@@ -119,6 +119,44 @@ describe.skipIf(!has_postgres)('Slack channels through the app', () => {
         expect(await audits('slack.token_refused')).toEqual([{ by: 'system', slack_error: 'token_revoked' }]);
     });
 
+    describe('a Hug’s messages kept current (step 4)', () => {
+        const hug_event = (channel_id: string, type: string, hug_id: string, title: string) => NotificationFanOutService.deliver_to_channels([channel_id], {
+            id: randomUUID(), type, occurred_at: new Date().toISOString(), realm_id, run_id: `run-${uid()}`, daemon_id: 'd1', title, message: 'line', payload: { hug_id },
+        } as never);
+
+        it('asked posts; a reminder posts anew; answered and closed edit them all in place, nothing new', async () => {
+            await connect();
+            const ch = await NotificationService.create_channel({ realm_id, name: 'reviewers', destinations: [{ type: 'slack_channel', channel_id: 'C1DEPLOYS' }] });
+            await hug_event(ch.id, 'hug.asked', 'h-1', 'Hug asked: Ship it?');
+            await hug_event(ch.id, 'hug.reminded', 'h-1', 'Reminder: Ship it?');
+            expect(slack.posts.map((p) => p.text)).toEqual(['Hug asked: Ship it? — line', 'Reminder: Ship it? — line']);
+            await hug_event(ch.id, 'hug.answered', 'h-1', 'Hug answered: Ship it?');
+            expect(slack.posts).toHaveLength(2);
+            expect(slack.updates.map((u) => [u.ts, u.text])).toEqual(slack.posts.map((p) => [p.ts, 'Hug answered: Ship it? — line']));
+            slack.updates.length = 0;
+            await hug_event(ch.id, 'hug.closed', 'h-1', 'Hug closed: Ship it?');
+            expect(slack.posts).toHaveLength(2);
+            expect(slack.updates.map((u) => u.text)).toEqual(['Hug closed: Ship it? — line', 'Hug closed: Ship it? — line']);
+            // Another Hug's messages are its own; other events post as they happen.
+            await hug_event(ch.id, 'hug.closed', 'h-2', 'Hug closed: Other');
+            await notify(ch.id);
+            await notify(ch.id);
+            expect(slack.posts).toHaveLength(5);
+        });
+
+        it('messages deleted in Slack: the end posts a new one (kept, so a later end edits it)', async () => {
+            await connect();
+            const ch = await NotificationService.create_channel({ realm_id, name: 'reviewers', destinations: [{ type: 'slack_channel', channel_id: 'C1DEPLOYS' }] });
+            await hug_event(ch.id, 'hug.asked', 'h-3', 'Hug asked: Q');
+            slack.deleted.add(slack.posts[0]!.ts);
+            await hug_event(ch.id, 'hug.answered', 'h-3', 'Hug answered: Q');
+            expect(slack.posts.map((p) => p.text)).toEqual(['Hug asked: Q — line', 'Hug answered: Q — line']);
+            await hug_event(ch.id, 'hug.closed', 'h-3', 'Hug closed: Q');
+            expect(slack.posts).toHaveLength(2);
+            expect(slack.updates.map((u) => [u.ts, u.text])).toEqual([[slack.posts[1]!.ts, 'Hug closed: Q — line']]);
+        });
+    });
+
     it('a channel renamed in Slack: its destinations take the new name on the next read', async () => {
         await connect();
         const ch = await NotificationService.create_channel({ realm_id, name: 'deploys', destinations: [{ type: 'slack_channel', channel_id: 'C1DEPLOYS', name: 'deploys' }] });

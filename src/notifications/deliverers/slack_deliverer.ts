@@ -24,7 +24,7 @@ export class SlackDeliverer extends AbstractChannelDeliverer {
 			const event_org = await org_of(null, payload.realm_id ?? null);
 			if (event_org !== config.org_id) return;
 			try {
-				await SlackService.post_dm(config.org_id, config.user_id, slack_message(payload));
+				await SlackService.send(config.org_id, { user_id: config.user_id }, slack_message(payload), hug_of(payload));
 			} catch (err) {
 				const why = err instanceof SlackNotConnected ? 'Slack is not connected' : err instanceof SlackError ? `Slack: ${err.error}` : 'Slack didn’t answer';
 				log.warn('slack_dm_failed', { org_id: config.org_id, event: payload.event, error: why });
@@ -40,13 +40,19 @@ export class SlackDeliverer extends AbstractChannelDeliverer {
 		const org_id = await org_of(context?.channel_id ?? null, payload.realm_id ?? null);
 		if (!org_id) throw new Error('Slack: no org for this channel');
 		try {
-			await SlackService.post(org_id, channel_id, slack_message(payload));
+			await SlackService.send(org_id, { channel_id }, slack_message(payload), hug_of(payload));
 		} catch (err) {
 			const why = err instanceof SlackNotConnected ? 'Slack is not connected' : err instanceof SlackError ? `Slack: ${err.error}` : 'Slack didn’t answer';
 			log.warn('slack_post_failed', { org_id, channel: channel_id, event: payload.event, error: why });
 			throw new Error(why);
 		}
 	}
+}
+
+/** A Hug's event: which Hug, so its Slack messages are kept and edited (PLAN-cliqhub-slack-app.md step 4). */
+function hug_of(p: NotificationPayload): { hug_id: string; event: string } | undefined {
+	const event = String(p.event ?? '');
+	return event.startsWith('hug.') && typeof p.hug_id === 'string' && p.hug_id ? { hug_id: p.hug_id, event } : undefined;
 }
 
 /** The org whose Slack posts it: the channel's (its own org, or its realm's), else the event's realm's. */

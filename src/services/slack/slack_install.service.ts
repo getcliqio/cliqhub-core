@@ -75,6 +75,20 @@ export async function migrate_slack(sequelize: Sequelize): Promise<void> {
         WHERE d.type = 'slack' AND o.owner_id IS NOT NULL
     `);
     await sequelize.query(`DELETE FROM cliq.channel_destinations WHERE type = 'slack'`);
+    // A Hug's Slack messages (step 4): each one posted for its events, per Slack target (a Slack channel id, or
+    // `dm:<user id>`), so they're edited in place as the Hug ends. Kept 30 days.
+    await sequelize.query(`
+        CREATE TABLE IF NOT EXISTS cliq.slack_posts (
+            id BIGSERIAL PRIMARY KEY,
+            org_id UUID NOT NULL REFERENCES cliq.orgs(id) ON DELETE CASCADE,
+            hug_id TEXT NOT NULL,
+            target TEXT NOT NULL,
+            channel TEXT NOT NULL,
+            ts TEXT NOT NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+        )
+    `);
+    await sequelize.query('CREATE INDEX IF NOT EXISTS slack_posts_hug_idx ON cliq.slack_posts (org_id, hug_id, target)');
     // Install handshakes: the state's hash, bound to the person and org that started it; used once.
     await sequelize.query(`
         CREATE TABLE IF NOT EXISTS cliq.slack_install_states (

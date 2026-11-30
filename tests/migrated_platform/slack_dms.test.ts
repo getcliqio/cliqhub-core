@@ -133,6 +133,20 @@ describe.skipIf(!has_postgres)('your Slack DMs', () => {
         expect(slack.posts).toHaveLength(1);
     });
 
+    it('a Hug’s DM is kept current: cancelled edits it in place (step 4)', async () => {
+        const kai = await person(`${uid()}@cliq.test`);
+        const a = await org_of(kai.id);
+        await join(a.org_id, a.realm_id, kai.id);
+        await save(kai.channel, [{ type: 'slack_dm', org_id: a.org_id, user_id: 'U3MARIA' }]);
+        const hug = (type: string, title: string) => NotificationFanOutService.deliver_to_channels([kai.channel], {
+            id: randomUUID(), type, occurred_at: new Date().toISOString(), realm_id: a.realm_id, run_id: `run-${uid()}`, daemon_id: 'd1', title, message: 'line', payload: { hug_id: 'h-dm' },
+        } as never);
+        await hug('hug.asked', 'Hug asked: Q');
+        await hug('hug.cancelled', 'Hug cancelled: Q');
+        expect(slack.posts.map((p) => [p.channel, p.text])).toEqual([['D_U3MARIA', 'Hug asked: Q — line']]);
+        expect(slack.updates.map((u) => [u.channel, u.ts, u.text])).toEqual([['D_U3MARIA', slack.posts[0]!.ts, 'Hug cancelled: Q — line']]);
+    });
+
     it('the people picker: the workspace’s people, no guests, bots or deactivated people', async () => {
         const kai = await person(`${uid()}@cliq.test`);
         const o = await org_of(kai.id);

@@ -6,6 +6,9 @@
  * - **Channels** are cached per org for {@link CHANNELS_TTL_MS}; Refresh from Slack reads them again (at most every
  *   {@link REFRESH_MIN_MS}), and keeps the names of the org's Slack channel destinations current.
  * - **Posts** to one Slack channel are spaced {@link slack_spacing_ms} apart (Slack allows about one a second each).
+ * - **A Hug's messages are kept current** (step 4): each message posted for a Hug is kept; when the Hug is answered,
+ *   closed, expires or is cancelled, its messages in that Slack target — reminders' included — are edited in place
+ *   instead of posting again. A target with none left (deleted in Slack, or none kept) gets a new message, kept too.
  */
 import { QueryTypes } from 'sequelize';
 
@@ -39,6 +42,9 @@ export interface SlackMessage {
     text: string;
     blocks: unknown[];
 }
+
+/** A Hug's events that edit its Slack messages instead of posting (PLAN-cliqhub-slack-app.md step 4); reminders post. */
+const HUG_EDITS: ReadonlySet<string> = new Set(['hug.answered', 'hug.closed', 'hug.expired', 'hug.cancelled']);
 
 const channels_cache = new Map<string, { at: number; items: SlackChannel[] }>();
 const people_cache = new Map<string, { at: number; items: SlackPerson[] }>();
@@ -164,6 +170,41 @@ export class SlackService {
             await wait_turn(`${org_id}|${channel}`);
             return api.chat_post_message(token, channel, message);
         });
+    }
+
+    /**
+     * Sends one event to a Slack target — a Slack channel, or a person's DM — keeping a Hug's messages current (see the
+     * module comment): `hug_id` with an editing event edits that Hug's kept messages there; otherwise it posts, and a
+     * Hug's post is kept. Returns whether it edited.
+     */
+    static async send(org_id: string, target: { channel_id: string } | { user_id: string }, message: SlackMessage, hug?: { hug_id: string; event: string }): Promise<{ edited: boolean }> {
+        const key = 'channel_id' in target ? target.channel_id : `dm:${target.user_id}`;
+        if (hug && HUG_EDITS.has(hug.event)) {
+            const kept = await get_sequelize().query<{ id: string; channel: string; ts: string }>(
+                'SELECT id, channel, ts FROM cliq.slack_posts WHERE org_id = :org_id AND hug_id = :hug_id AND target = :key ORDER BY id',
+                { replacements: { org_id, hug_id: hug.hug_id, key }, type: QueryTypes.SELECT },
+            );
+            let edited = 0;
+            if (kept.length) {
+                await SlackService.with_token(org_id, async (api, token) => {
+                    for (const k of kept) {
+                        await wait_turn(`${org_id}|${k.channel}`);
+                        if (await api.chat_update(token, k.channel, k.ts, message)) edited += 1;
+                        else await get_sequelize().query('DELETE FROM cliq.slack_posts WHERE id = :id', { replacements: { id: k.id } });
+                    }
+                });
+            }
+            if (edited) return { edited: true };
+        }
+        const posted = 'channel_id' in target ? await SlackService.post(org_id, target.channel_id, message) : await SlackService.post_dm(org_id, target.user_id, message);
+        if (hug) {
+            await get_sequelize().query(
+                'INSERT INTO cliq.slack_posts (org_id, hug_id, target, channel, ts) VALUES (:org_id, :hug_id, :key, :channel, :ts)',
+                { replacements: { org_id, hug_id: hug.hug_id, key, channel: posted.channel, ts: posted.ts } },
+            );
+            await get_sequelize().query("DELETE FROM cliq.slack_posts WHERE created_at < now() - interval '30 days'");
+        }
+        return { edited: false };
     }
 
     /** Posts a message in a Slack channel; returns its id (`ts`). Spaced per channel. */
