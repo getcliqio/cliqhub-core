@@ -31,8 +31,11 @@ import { readFileSync } from 'node:fs';
  *       display_name } or null); teams/get_versions carries `published_by` per version and, with
  *       `latest_only`, the latest version's `published_by` / `published_at` (null for versions
  *       published before Core recorded it).
+ *   9 — invite links: invitations/create always returns `invite_url` (not only when the email
+ *       didn't go out); invitations/get and get_by_id items carry `invite_url` for pending invites
+ *       (admins who manage them); invitations/get_by_token returns `newer_invite_pending`.
  */
-export const CORE_API_VERSION = 8;
+export const CORE_API_VERSION = 9;
 
 /** package.json version (src/lib and dist/lib both sit two levels below the repo root). */
 function read_package_version(): string | null {
