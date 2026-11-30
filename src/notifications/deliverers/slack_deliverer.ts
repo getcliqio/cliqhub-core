@@ -79,15 +79,18 @@ const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replac
 const MAX_LINE = 70;
 
 /**
- * An event as a Slack message, kept tight: the title (bold) and its line, with the button back to CliqHub beside them,
- * and — only when it adds something — where it happened (team · run · phase, leaving out what the title already says).
+ * An event as a Slack message, kept tight: the title (bold) and its team, then its line, with the button back to CliqHub
+ * beside them; and — only when it adds something — where it happened (run · phase, leaving out what's already said).
  */
 export function slack_message(p: NotificationPayload): SlackMessage {
 	const title = (typeof p.title === 'string' && p.title.trim()) || String(p.event ?? 'CliqHub');
 	const full = typeof p.message === 'string' ? p.message.trim() : '';
 	const is_hug = String(p.event ?? '').startsWith('hug.');
 	const line = !is_hug && full.length > MAX_LINE ? `${full.slice(0, MAX_LINE - 1).trimEnd()}…` : full;
-	const where = [p.team_slug, p.run_name, p.phase_name]
+	// The team goes on the first line, after the title (a run's event names its run there already).
+	const team = typeof p.team_slug === 'string' && p.team_slug.trim() && !title.includes(p.team_slug.trim()) ? p.team_slug.trim() : null;
+	const head = `*${esc(title)}*${team ? ` · ${esc(team)}` : ''}`;
+	const where = [p.run_name, p.phase_name]
 		.filter((x): x is string => typeof x === 'string' && x.trim() !== '' && !title.includes(x.trim()) && !line.includes(x.trim()));
 	const app = public_app_url();
 	const url = typeof p.url === 'string' && p.url.startsWith(`${app}/`) ? p.url : `${app}/`;
@@ -95,7 +98,7 @@ export function slack_message(p: NotificationPayload): SlackMessage {
 	const blocks: unknown[] = [
 		{
 			type: 'section',
-			text: { type: 'mrkdwn', text: `*${esc(title)}*${line ? `\n${esc(line)}` : ''}` },
+			text: { type: 'mrkdwn', text: `${head}${line ? `\n${esc(line)}` : ''}` },
 			accessory: { type: 'button', text: { type: 'plain_text', text: label }, url },
 		},
 		...(where.length ? [{ type: 'context', elements: [{ type: 'mrkdwn', text: esc(where.join(' · ')) }] }] : []),

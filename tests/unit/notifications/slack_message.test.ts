@@ -20,10 +20,11 @@ describe('slack_message', () => {
 		expect(blocks[0]!.accessory).toMatchObject({ type: 'button', text: { text: 'Open the run' }, url });
 	});
 
-	it('where it happened only when it adds something', () => {
+	it('the team on the first line; where it happened only when it adds something', () => {
 		const m = slack_message({ event: 'run.failed', title: 'Run failed · quiet-heron', message: 'boom', team_slug: '@acme/kyc', run_name: 'quiet-heron', phase_name: 'review' });
+		expect((m.blocks as Block[])[0]!.text!.text).toBe('*Run failed · quiet-heron* · @acme/kyc\nboom');
 		const context = (m.blocks as Block[]).find((b) => b.type === 'context')!;
-		expect(context.elements![0]!.text).toBe('@acme/kyc · review');
+		expect(context.elements![0]!.text).toBe('review');
 	});
 
 	it('a long line is cut to about one line under the title, with the full text a click away; a Hug\'s question is kept whole', () => {
