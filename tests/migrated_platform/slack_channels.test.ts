@@ -105,6 +105,16 @@ describe.skipIf(!has_postgres)('Slack channels through the app', () => {
         expect(slack.posts.map((p) => p.channel)).toEqual(['C1DEPLOYS', 'C2GENERAL']);
     });
 
+    it('a run’s event links to that run’s page (Open the run)', async () => {
+        await connect();
+        const ch = await NotificationService.create_channel({ realm_id, name: 'runs', destinations: [{ type: 'slack_channel', channel_id: 'C1DEPLOYS' }] });
+        await notify(ch.id, { run_id: 'run-xyz' });
+        const blocks = JSON.stringify(slack.posts[0]!.blocks);
+        const [org] = (await get_sequelize().query('SELECT o.slug AS org, r.slug AS realm FROM cliq.realms r JOIN cliq.orgs o ON o.id = r.org_id WHERE r.id = :realm_id', { replacements: { realm_id }, type: 'SELECT' as never })) as Array<{ org: string; realm: string }>;
+        expect(blocks).toContain(`${TEST_PUBLIC_APP_URL}/o/${org!.org}/realms/${org!.realm}/runs/run-xyz`);
+        expect(blocks).toContain('Open the run');
+    });
+
     it('a Hug’s link goes to the Hug in CliqHub', async () => {
         await connect();
         const deploys = await NotificationService.create_channel({ realm_id, name: 'deploys', destinations: [{ type: 'slack_channel', channel_id: 'C1DEPLOYS' }] });

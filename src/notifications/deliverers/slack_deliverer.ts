@@ -12,6 +12,8 @@ import { get_logger } from '../../lib/log.js';
 import { SlackNotConnected, SlackService, type SlackMessage } from '../../services/slack/slack.service.js';
 import { SlackError } from '../../services/slack/slack_api.js';
 
+import { with_event_link } from '../event_link.js';
+
 const log = get_logger('notify.slack');
 
 export class SlackDeliverer extends AbstractChannelDeliverer {
@@ -22,7 +24,7 @@ export class SlackDeliverer extends AbstractChannelDeliverer {
 		// A person's Slack DMs (step 3): in one org's Slack — the fan-out passes only that org's events.
 		if (typeof config.user_id === 'string' && typeof config.org_id === 'string') {
 			try {
-				await SlackService.send(config.org_id, { user_id: config.user_id }, slack_message(payload), hug_of(payload));
+				await SlackService.send(config.org_id, { user_id: config.user_id }, slack_message(await with_event_link(payload)), hug_of(payload));
 			} catch (err) {
 				const why = err instanceof SlackNotConnected ? 'Slack is not connected' : err instanceof SlackError ? `Slack: ${err.error}` : 'Slack didn’t answer';
 				log.warn('slack_dm_failed', { org_id: config.org_id, event: payload.event, error: why });
@@ -38,7 +40,7 @@ export class SlackDeliverer extends AbstractChannelDeliverer {
 		const org_id = await org_of(context?.channel_id ?? null, payload.realm_id ?? null);
 		if (!org_id) throw new Error('Slack: no org for this channel');
 		try {
-			await SlackService.send(org_id, { channel_id }, slack_message(payload), hug_of(payload));
+			await SlackService.send(org_id, { channel_id }, slack_message(await with_event_link(payload)), hug_of(payload));
 		} catch (err) {
 			const why = err instanceof SlackNotConnected ? 'Slack is not connected' : err instanceof SlackError ? `Slack: ${err.error}` : 'Slack didn’t answer';
 			log.warn('slack_post_failed', { org_id, channel: channel_id, event: payload.event, error: why });
@@ -70,18 +72,33 @@ async function org_of(channel_id: string | null, realm_id: string | null): Promi
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
-/** An event as a Slack message: the title (bold), its line, where it happened, and a button back to CliqHub. */
+/**
+ * Two lines in all: the title, and about one line of the event's text beside the button (Slack wraps by the window, so
+ * this is approximate); the rest is a click away in CliqHub. A Hug's question is shown in full (it's what people answer).
+ */
+const MAX_LINE = 70;
+
+/**
+ * An event as a Slack message, kept tight: the title (bold) and its line, with the button back to CliqHub beside them,
+ * and — only when it adds something — where it happened (team · run · phase, leaving out what the title already says).
+ */
 export function slack_message(p: NotificationPayload): SlackMessage {
 	const title = (typeof p.title === 'string' && p.title.trim()) || String(p.event ?? 'CliqHub');
-	const line = typeof p.message === 'string' ? p.message.trim() : '';
-	const where = [p.team_slug, p.run_name, p.phase_name].filter((x): x is string => typeof x === 'string' && x.trim() !== '');
+	const full = typeof p.message === 'string' ? p.message.trim() : '';
+	const is_hug = String(p.event ?? '').startsWith('hug.');
+	const line = !is_hug && full.length > MAX_LINE ? `${full.slice(0, MAX_LINE - 1).trimEnd()}…` : full;
+	const where = [p.team_slug, p.run_name, p.phase_name]
+		.filter((x): x is string => typeof x === 'string' && x.trim() !== '' && !title.includes(x.trim()) && !line.includes(x.trim()));
 	const app = public_app_url();
 	const url = typeof p.url === 'string' && p.url.startsWith(`${app}/`) ? p.url : `${app}/`;
 	const label = typeof p.url_label === 'string' && p.url_label.trim() && url !== `${app}/` ? p.url_label.trim() : 'Open CliqHub';
 	const blocks: unknown[] = [
-		{ type: 'section', text: { type: 'mrkdwn', text: `*${esc(title)}*${line ? `\n${esc(line)}` : ''}` } },
+		{
+			type: 'section',
+			text: { type: 'mrkdwn', text: `*${esc(title)}*${line ? `\n${esc(line)}` : ''}` },
+			accessory: { type: 'button', text: { type: 'plain_text', text: label }, url },
+		},
 		...(where.length ? [{ type: 'context', elements: [{ type: 'mrkdwn', text: esc(where.join(' · ')) }] }] : []),
-		{ type: 'actions', elements: [{ type: 'button', text: { type: 'plain_text', text: label }, url }] },
 	];
 	return { text: line ? `${title} — ${line}` : title, blocks };
 }

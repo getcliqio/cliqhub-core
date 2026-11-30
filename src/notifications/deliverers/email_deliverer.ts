@@ -23,6 +23,7 @@ import type { DeliveryLinks, EventActor, OrgEventData, OrgEventType } from '../o
 import type { ResolvedRecipient } from '../recipients.js';
 import { get_logger } from '../../lib/log.js';
 import { public_app_url } from '../../config/env.js';
+import { with_event_link } from '../event_link.js';
 import { Op } from 'sequelize';
 import { NotificationChannel, Org, OrgMember, RealmMember, User } from '../../models/index.js';
 import { EmailDeliveryRepository } from '../../repositories/email_delivery_repository.js';
@@ -197,7 +198,7 @@ export class EmailDeliverer extends AbstractChannelDeliverer {
 			log.debug('email_not_sent', { event: payload.event, reason: 'email sending is not configured' });
 			return;
 		}
-		const rendered = render_channel_email(payload, public_app_url());
+		const rendered = render_channel_email(await with_event_link(payload), public_app_url());
 		try {
 			await this._sender.send({
 				to,
@@ -222,7 +223,7 @@ export class EmailDeliverer extends AbstractChannelDeliverer {
 			log.debug('email_not_sent', { event: payload.event, reason: 'email sending is not configured' });
 			return;
 		}
-		const rendered = render_channel_email(payload, public_app_url());
+		const rendered = render_channel_email(await with_event_link(payload), public_app_url());
 		let sent = 0;
 		let last_error: string | null = null;
 		for (const person of people) {
