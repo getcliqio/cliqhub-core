@@ -113,6 +113,30 @@ export function gethugs_config(): GethugsConfig {
     return { url: url.replace(/\/+$/, ''), token, app_url: app_url.replace(/\/+$/, '') };
 }
 
+/** CliqHub's Slack app (PLAN-cliqhub-slack-app.md): its credentials, and Slack's address (a fake one in tests). */
+export interface SlackAppConfig {
+    client_id: string;
+    client_secret: string;
+    url: string;
+}
+
+/**
+ * CliqHub's Slack app, or null when this CliqHub has none (`SLACK_CLIENT_ID` and `SLACK_CLIENT_SECRET` unset): then
+ * Org settings › Slack says Slack isn't available. Its bot tokens are sealed under `TOKEN_ENCRYPTION_KEY`. Read on each
+ * call.
+ *
+ * @throws Error when only one of the two is set, or `SLACK_API_URL` isn't an http(s) origin.
+ */
+export function slack_app_config(): SlackAppConfig | null {
+    const client_id = process.env.SLACK_CLIENT_ID?.trim();
+    const client_secret = process.env.SLACK_CLIENT_SECRET?.trim();
+    if (!client_id && !client_secret) return null;
+    if (!client_id || !client_secret) throw new Error('SLACK_CLIENT_ID and SLACK_CLIENT_SECRET go together: set both, or neither');
+    const url = process.env.SLACK_API_URL?.trim() || 'https://slack.com';
+    if (!/^https?:\/\/[^\s/]+(:\d+)?\/?$/.test(url)) throw new Error('SLACK_API_URL must be an http(s) origin, e.g. https://slack.com');
+    return { client_id, client_secret, url: url.replace(/\/+$/, '') };
+}
+
 export function load_env(): EnvConfig {
     const required = (key: string): string => {
         const val = process.env[key];
@@ -127,6 +151,8 @@ export function load_env(): EnvConfig {
     if (node_env === 'production' || process.env.PUBLIC_APP_URL) public_app_url();
     // Every org asks through getHugs (PLAN-gethugs-step8-cutover.md decision 9).
     gethugs_config();
+    // A Slack app is optional; half of one is a mistake, and its tokens need the encryption key.
+    if (slack_app_config()) token_encryption_key();
 
     return {
         port: parseInt(process.env.PORT || '4000', 10),

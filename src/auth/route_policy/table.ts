@@ -100,6 +100,11 @@ export const ROUTE_POLICY: Record<string, Policy> = {
     'POST /v1/orgs/get_scopes': org(ORG, 'member'),
     'POST /v1/orgs/leave': org(ORG, 'member', 'last owner cannot leave'),
     'POST /v1/orgs/update': org(ORG, 'org.settings'),
+    // CliqHub's Slack app (PLAN-cliqhub-slack-app.md): members see the connection; org settings connect and disconnect.
+    'POST /v1/slack/get_install': org(ORG, 'member'),
+    'POST /v1/slack/start_install': org(ORG, 'org.settings'),
+    'POST /v1/slack/complete_install': org(ORG, 'org.settings'),
+    'POST /v1/slack/remove_install': org(ORG, 'org.settings'),
     'POST /v1/orgs/mesh/get': org(ORG, 'member'),
     'POST /v1/orgs/mesh/update': org(ORG, 'org.settings'),
     'POST /v1/orgs/delete': org(ORG, 'org.delete'),

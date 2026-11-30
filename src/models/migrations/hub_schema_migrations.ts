@@ -2,6 +2,7 @@
  * Idempotent Hub (`cliq` schema) upgrades for local / e2e / Railway DBs.
  */
 
+import { migrate_slack } from '../../services/slack/slack_install.service.js';
 import { QueryTypes, type Sequelize, type Transaction } from 'sequelize';
 import { get_logger } from '../../lib/log.js';
 import { migrate_hub_integer_pks_to_uuid } from './migrate_hub_uuid_pks.js';
@@ -537,6 +538,8 @@ export async function migrate_hub_schema(sequelize: Sequelize): Promise<void> {
 
     // Marks and links for the getHugs reconcile (PLAN-gethugs-step2-provisioning.md sub-step 2).
     await migrate_gethugs_sync(sequelize);
+    // CliqHub's Slack app (PLAN-cliqhub-slack-app.md): an org's install and install handshakes.
+    await migrate_slack(sequelize);
 
     await align_org_with_realm(sequelize);
     await wire_scope_foreign_keys(sequelize);
