@@ -71,16 +71,22 @@ export async function huggable_of(channel: ChannelLike, org_id: string, visited 
 
 /** The org's Hug channel names, by name: which installed teams' phases ask them, in which realms. */
 export async function hug_uses(org_id: string): Promise<Map<string, HugUse[]>> {
-    const rows = await get_sequelize().query<{ realm: string; team: string; version_id: string }>(
-        `SELECT r.slug AS realm, '@' || t.scope || '/' || t.name AS team, rt.version_id
-         FROM cliq.realm_teams rt JOIN cliq.realms r ON r.id = rt.realm_id JOIN cliq.teams t ON t.id = rt.team_id
-         WHERE r.org_id = :org_id AND r.deleted = false
-         UNION ALL
-         SELECT r.slug, s.ref, s.version_id
-         FROM cliq.realm_team_sub_teams s JOIN cliq.realm_teams rt ON rt.id = s.realm_team_id JOIN cliq.realms r ON r.id = rt.realm_id
-         WHERE r.org_id = :org_id AND r.deleted = false AND s.version_id IS NOT NULL`,
+    // The org's realms, then their teams and sub-teams through their one owner, RealmTeamListService.
+    const realms = await get_sequelize().query<{ id: string; slug: string }>(
+        'SELECT id, slug FROM cliq.realms WHERE org_id = :org_id AND deleted = false',
         { replacements: { org_id }, type: QueryTypes.SELECT },
     );
+    const { RealmTeamListService } = await import('./realm_team_list.service.js');
+    const teams = await RealmTeamListService.entries_for(realms.map((r) => r.id));
+    const rows: Array<{ realm: string; team: string; version_id: string }> = [];
+    for (const realm of realms) {
+        for (const t of teams.get(realm.id) ?? []) {
+            rows.push({ realm: realm.slug, team: `@${t.scope}/${t.slug}`, version_id: t.version_id });
+            for (const sub of await RealmTeamListService.tree(realm.id, t.team_id)) {
+                if (sub.version_id) rows.push({ realm: realm.slug, team: sub.ref, version_id: sub.version_id });
+            }
+        }
+    }
     const uses = new Map<string, HugUse[]>();
     for (const row of rows) {
         const phases = ((await version_content(String(row.version_id)))?.team_yml as { phases?: unknown } | null)?.phases;

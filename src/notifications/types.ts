@@ -130,6 +130,8 @@ export interface NotificationPayload {
 	title?: string;
 	message?: string;
 	realm_id?: string | null;
+	/** The event's org when it names one (an org-wide event); otherwise its realm's (`event_org_id`). */
+	org_id?: string | null;
 	team_slug?: string | null;
 	run_id?: string | null;
 	phase_name?: string | null;

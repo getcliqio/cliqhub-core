@@ -19,10 +19,8 @@ export class SlackDeliverer extends AbstractChannelDeliverer {
 
 	/** @throws when Slack isn't connected or refuses the post (the delivery counts as failed). */
 	async deliver(config: Record<string, unknown>, payload: NotificationPayload, context?: DeliveryContext): Promise<void> {
-		// A person's Slack DMs (step 3): in one org's Slack, for that org's events only — never another org's in it.
+		// A person's Slack DMs (step 3): in one org's Slack — the fan-out passes only that org's events.
 		if (typeof config.user_id === 'string' && typeof config.org_id === 'string') {
-			const event_org = await org_of(null, payload.realm_id ?? null);
-			if (event_org !== config.org_id) return;
 			try {
 				await SlackService.send(config.org_id, { user_id: config.user_id }, slack_message(payload), hug_of(payload));
 			} catch (err) {

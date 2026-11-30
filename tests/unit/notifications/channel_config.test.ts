@@ -23,19 +23,14 @@ describe('parse_channel_config', () => {
 		expect(() => parse_channel_config('slack', {})).toThrow(ApiError);
 	});
 
-	it('accepts valid email config (recipients only)', () => {
-		const config = parse_channel_config('email', {
-			to: 'ops@example.com',
-			cc: 'lead@example.com',
-			bcc: 'audit@example.com',
-		});
-		expect(config.to).toBe('ops@example.com');
-		expect(config.cc).toBe('lead@example.com');
-		expect(config.bcc).toBe('audit@example.com');
+	it('accepts valid email config (To only)', () => {
+		expect(parse_channel_config('email', { to: 'ops@example.com' }).to).toBe('ops@example.com');
 	});
 
-	it('rejects email missing to', () => {
-		expect(() => parse_channel_config('email', { cc: 'a@b.c' })).toThrow(ApiError);
+	it('rejects email missing to, and Cc or Bcc (To only)', () => {
+		expect(() => parse_channel_config('email', {})).toThrow(ApiError);
+		expect(() => parse_channel_config('email', { to: 'ops@example.com', cc: 'a@b.c' })).toThrow(ApiError);
+		expect(() => parse_channel_config('email', { to: 'ops@example.com', bcc: 'a@b.c' })).toThrow(ApiError);
 	});
 
 	it('rejects email smtp fields (Hub-owned transport)', () => {
@@ -85,13 +80,15 @@ describe('destination_schema (v2)', () => {
 		expect(destination_schema.safeParse({ type: 'slack', webhook_url: 'https://hooks.slack.com/services/T/B/X' }).success).toBe(false);
 	});
 
-	it('accepts email destination', () => {
+	it('accepts email destination, To only: a Cc or Bcc sent is not kept', () => {
 		const result = destination_schema.safeParse({
 			type: 'email',
 			address: 'ops@example.com',
 			cc: 'lead@example.com',
+			bcc: 'audit@example.com',
 		});
 		expect(result.success).toBe(true);
+		expect(result.success && result.data).toEqual({ type: 'email', address: 'ops@example.com' });
 	});
 
 	it('accepts webhook destination', () => {

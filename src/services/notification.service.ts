@@ -339,6 +339,43 @@ export class NotificationService {
 		}
 	}
 
+	/**
+	 * Extra emails and webhooks on a person's own channel belong to one org (PLAN-personal-destinations-per-org.md): each
+	 * names an org the person is an active member of — or one it already named (kept when the list is saved again, even
+	 * after they left that org; nothing reaches it then). On a shared channel, none names an org: the channel's is theirs.
+	 *
+	 * @throws ApiError 400 `org_required` (own channel, no org) or `invalid_params` (shared channel, an org named);
+	 *   403 `not_in_org` (an org the person isn't in)
+	 */
+	static async assert_personal_orgs(destinations: unknown[], owner_id: string | null, kept_org_ids: ReadonlySet<string> = new Set()): Promise<void> {
+		const outside = destinations
+			.map((d) => d as { type?: unknown; account?: unknown; org_id?: unknown })
+			.filter((d) => (d.type === 'email' && d.account !== true) || d.type === 'webhook' || d.type === 'http');
+		if (!outside.length) return;
+		if (!owner_id) {
+			if (outside.some((d) => d.org_id !== undefined)) {
+				throw new ApiError('invalid_params', 'Invalid destinations: org_id is only for a person’s own channel — a shared channel already belongs to its org', 400);
+			}
+			return;
+		}
+		if (outside.some((d) => typeof d.org_id !== 'string' || !d.org_id)) {
+			throw new ApiError('org_required', 'Choose the org for each email and webhook on your own channel: it gets only that org’s events', 400);
+		}
+		const named = [...new Set(outside.map((d) => String(d.org_id)))].filter((o) => !kept_org_ids.has(o));
+		if (!named.length) return;
+		const { QueryTypes } = await import('sequelize');
+		const { get_sequelize } = await import('../db/sequelize.js');
+		const rows = await get_sequelize().query<{ org_id: string }>(
+			`SELECT org_id::text AS org_id FROM cliq.org_members
+			 WHERE user_id = :owner_id AND status = 'active' AND deleted_at IS NULL AND org_id::text IN (:named)`,
+			{ replacements: { owner_id, named }, type: QueryTypes.SELECT },
+		);
+		const mine = new Set(rows.map((r) => r.org_id));
+		if (named.some((o) => !mine.has(o))) {
+			throw new ApiError('not_in_org', 'You can add emails and webhooks only for an org you’re a member of', 403);
+		}
+	}
+
 	static assert_account_email_owner(destinations: unknown[], owner_id: string | null): void {
 		if (owner_id) return;
 		const uses_account = destinations.some((d) => (d as { type?: unknown; account?: unknown }).type === 'email' && (d as { account?: unknown }).account === true);
@@ -366,6 +403,7 @@ export class NotificationService {
 		// Channels made here have no owner, so there is no account email to send to.
 		NotificationService.assert_account_email_owner(data.destinations, null);
 		NotificationService.assert_no_members_email(data.destinations);
+		await NotificationService.assert_personal_orgs(data.destinations, null);
 		// Slack DMs are a person's own: never on a shared channel.
 		const { resolve_slack_dms } = await import('./slack/slack_dm.js');
 		await resolve_slack_dms(data.destinations, null);
@@ -462,6 +500,12 @@ export class NotificationService {
 			}
 			NotificationService.assert_account_email_owner(data.destinations, existing.user_id ?? null);
 			NotificationService.assert_no_members_email(data.destinations);
+			// Emails and webhooks on a person's own channel: one org each (PLAN-personal-destinations-per-org.md).
+			const { ChannelDestination: Kept } = await import('../models/index.js');
+			const kept = new Set((await Kept.findAll({ where: { channel_id: data.id }, raw: true }))
+				.map((r) => (r as unknown as { config: { org_id?: unknown } }).config?.org_id)
+				.filter((o): o is string => typeof o === 'string'));
+			await NotificationService.assert_personal_orgs(data.destinations, existing.user_id ?? null, kept);
 			// Slack DMs: the person's own, found in that org's Slack (PLAN-cliqhub-slack-app.md step 3).
 			const { resolve_slack_dms } = await import('./slack/slack_dm.js');
 			data.destinations = await resolve_slack_dms(data.destinations, existing.user_id ?? null);
@@ -574,7 +618,7 @@ export class NotificationService {
 
 		const { get_deliverer } = await import('../notifications/deliverers/index.js');
 		const { is_channel_provider } = await import('../notifications/types.js');
-		const { destination_to_config } = await import('../notifications/fan_out.service.js');
+		const { destination_to_config, destination_provider } = await import('../notifications/fan_out.service.js');
 
 		const test_payload = {
 			event: 'notification.test',
@@ -594,7 +638,7 @@ export class NotificationService {
 				continue;
 			}
 
-			const provider = dest_type === 'http' ? 'webhook' : dest_type;
+			const provider = destination_provider(dest_type);
 			if (!is_channel_provider(provider)) {
 				errors.push(`Unsupported destination type: ${dest_type}`);
 				continue;

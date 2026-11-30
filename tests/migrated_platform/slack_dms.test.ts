@@ -133,6 +133,15 @@ describe.skipIf(!has_postgres)('your Slack DMs', () => {
         expect(slack.posts).toHaveLength(1);
     });
 
+    it('Send test DMs you through each org’s Slack you added', async () => {
+        const kai = await person(`${uid()}@cliq.test`);
+        const a = await org_of(kai.id);
+        await join(a.org_id, a.realm_id, kai.id);
+        await save(kai.channel, [{ type: 'slack_dm', org_id: a.org_id, user_id: 'U3MARIA' }]);
+        expect(await NotificationService.test_channel(kai.channel)).toMatchObject({ errors: [] });
+        expect(slack.posts.map((p) => p.channel)).toEqual(['D_U3MARIA']);
+    });
+
     it('a Hug’s DM is kept current: cancelled edits it in place (step 4)', async () => {
         const kai = await person(`${uid()}@cliq.test`);
         const a = await org_of(kai.id);

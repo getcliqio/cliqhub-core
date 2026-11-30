@@ -177,8 +177,11 @@ describe('EmailDeliverer.deliver (channel addresses)', () => {
         const sender = new FakeSender(async () => ({ message_id: 'm' }));
         const d = new EmailDeliverer();
         d.use_sender(sender);
-        await d.deliver({ to: 'a@x.test, b@x.test', cc: 'c@x.test', bcc: '' }, { event: 'run.failed', title: 'Run failed', message: 'quiet-heron failed' });
-        expect(sender.sent[0]).toMatchObject({ to: [{ email: 'a@x.test' }, { email: 'b@x.test' }], cc: [{ email: 'c@x.test' }], bcc: [], subject: '[CliqHub] Run failed' });
+        await d.deliver({ to: 'a@x.test, b@x.test', cc: 'c@x.test', bcc: 'd@x.test' }, { event: 'run.failed', title: 'Run failed', message: 'quiet-heron failed' });
+        expect(sender.sent[0]).toMatchObject({ to: [{ email: 'a@x.test' }, { email: 'b@x.test' }], subject: '[CliqHub] Run failed' });
+        // To only: a Cc or Bcc left in a config is not sent to.
+        expect(sender.sent[0]!.cc).toBeUndefined();
+        expect(sender.sent[0]!.bcc).toBeUndefined();
         expect(EmailDelivery.create).not.toHaveBeenCalled();
         expect(JSON.stringify(logged_lines)).not.toContain('a@x.test');
     });

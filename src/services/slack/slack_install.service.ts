@@ -19,7 +19,7 @@ import { get_sequelize } from '../../db/sequelize.js';
 import { ApiError } from '../../lib/api_error.js';
 import { get_logger } from '../../lib/log.js';
 import { decrypt_token, encrypt_token } from '../../lib/secure_token.js';
-import { AuditRepository } from '../../repositories/audit_repository.js';
+import type { AuditRepository } from '../../repositories/audit_repository.js';
 import { SlackApi, SlackError } from './slack_api.js';
 
 const log = get_logger('svc.slack_install');
@@ -112,7 +112,9 @@ function app(): { client_id: string; client_secret: string; url: string } {
     return cfg;
 }
 
-const audit = new AuditRepository();
+/** Loaded on first use, not at import: the schema migrations import this module (`migrate_slack`), and that touches no model. */
+let audit_repo: AuditRepository | null = null;
+const audit = async () => (audit_repo ??= new (await import('../../repositories/audit_repository.js')).AuditRepository());
 
 export class SlackInstallService {
     /** The org's Slack connection. */
@@ -196,15 +198,20 @@ export class SlackInstallService {
                     transaction: t,
                 },
             );
-            await audit.create(user_id, 'slack.connected', 'org', org_id, { team_id: access.team.id, team_name: access.team.name }, t);
+            await (await audit()).create(user_id, 'slack.connected', 'org', org_id, { team_id: access.team.id, team_name: access.team.name }, t);
         });
         log.info('slack_connected', { org_id, team_id: access.team.id });
         return { status: 'connected', error: null, install: await SlackInstallService.get(org_id) };
     }
 
-    /** Disconnects: the token is deleted at once, then revoked at Slack (best effort). */
+    /**
+     * Disconnects: the token is deleted at once, then revoked at Slack (best effort) — unless another org is still
+     * connected to the same Slack workspace. Slack gives the app one bot token per workspace, so orgs sharing a
+     * workspace hold the same token and revoking it would disconnect them too.
+     */
     static async remove(org_id: string, user_id: string): Promise<SlackInstallData> {
         let token_enc: string | null = null;
+        let shared = false;
         await get_sequelize().transaction(async (t) => {
             const [row] = await get_sequelize().query<{ team_id: string; team_name: string; token_enc: string }>(
                 'DELETE FROM cliq.slack_installs WHERE org_id = :org_id RETURNING team_id, team_name, token_enc',
@@ -212,17 +219,22 @@ export class SlackInstallService {
             );
             if (!row) return;
             token_enc = row.token_enc;
-            await audit.create(user_id, 'slack.disconnected', 'org', org_id, { team_id: row.team_id, team_name: row.team_name }, t);
+            const others = await get_sequelize().query(
+                'SELECT 1 FROM cliq.slack_installs WHERE team_id = :team_id LIMIT 1',
+                { replacements: { team_id: row.team_id }, type: QueryTypes.SELECT, transaction: t },
+            );
+            shared = others.length > 0;
+            await (await audit()).create(user_id, 'slack.disconnected', 'org', org_id, { team_id: row.team_id, team_name: row.team_name }, t);
         });
         const slack = slack_app_config();
-        if (token_enc && slack) {
+        if (token_enc && slack && !shared) {
             try {
                 await api(slack.url).auth_revoke(decrypt_token(token_enc));
             } catch (err) {
                 log.warn('slack_revoke_failed', { org_id, slack_error: err instanceof SlackError ? err.error : 'unreachable' });
             }
         }
-        if (token_enc) log.info('slack_disconnected', { org_id });
+        if (token_enc) log.info('slack_disconnected', { org_id, revoked: !shared });
         const { forget_slack_channels } = await import('./slack.service.js');
         forget_slack_channels(org_id);
         return SlackInstallService.get(org_id);

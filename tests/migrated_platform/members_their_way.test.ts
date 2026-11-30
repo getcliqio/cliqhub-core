@@ -26,7 +26,7 @@ import type { EmailDeliverer } from '../../src/notifications/deliverers/email_de
 import { NoopEmailSender } from '../../src/lib/email/noop_email_sender.js';
 import type { EmailMessage, EmailSender } from '../../src/lib/email/email_sender.js';
 import { realm_members_channel_id } from '../../src/notifications/defaults.js';
-import { ChannelDestination, InAppNotification, NotificationChannel, Realm, RealmMember, Setting, User } from '../../src/models/index.js';
+import { ChannelDestination, InAppNotification, NotificationChannel, Org, OrgMember, Realm, RealmMember, Setting, User } from '../../src/models/index.js';
 import { get_sequelize } from '../../src/db/sequelize.js';
 import { BUILTIN_MEMBERS_THEIR_WAY_MIGRATION_KEY, migrate_builtin_members_their_way } from '../../src/models/migrations/control_plane_schema_migrations.js';
 
@@ -58,8 +58,8 @@ describe.skipIf(!has_postgres)('members reached their way; once per event', () =
 		const channel_id = await ensure_personal_channel(id, name);
 		return { id, email: `${name}@cliq.test`, channel_id };
 	}
-	async function realm_with(members: Array<{ id: string }>) {
-		const realm = await RealmService.create(OWNER, `mw-${uid()}`.slice(0, 40), 'Their way');
+	async function realm_with(members: Array<{ id: string }>, org_id?: string) {
+		const realm = await RealmService.create(OWNER, `mw-${uid()}`.slice(0, 40), 'Their way', org_id ? { org_id } : undefined);
 		realms.push(realm.id);
 		for (const m of members) await RealmMember.create({ id: `${realm.id}:${m.id}`, realm_id: realm.id, member_type: 'user', member_id: m.id, role: 'member', created_at: Date.now() } as never);
 		return realm.id;
@@ -100,8 +100,11 @@ describe.skipIf(!has_postgres)('members reached their way; once per event', () =
 	it('"All realm members": one shared in-app notice; each member by their own email and webhook; no personal in-app copies', async () => {
 		const amy = await person();
 		const bo = await person();
-		await NotificationService.update_channel({ id: amy.channel_id, destinations: [{ type: 'cliqhub' }, { type: 'email', account: true }, { type: 'webhook', url: 'https://hooks.example.test/amy' }] });
-		const realm_id = await realm_with([amy, bo]);
+		// Amy's webhook is for her org (PLAN-personal-destinations-per-org.md), the realm's.
+		const org = await Org.create({ slug: `mw-${uid()}`.slice(0, 40), display_name: 'Their way', status: 'active', owner_id: OWNER, activated_at: new Date() } as never);
+		await OrgMember.create({ org_id: org.id, user_id: amy.id, role: 'member', status: 'active', joined_at: new Date() } as never);
+		await NotificationService.update_channel({ id: amy.channel_id, destinations: [{ type: 'cliqhub' }, { type: 'email', account: true }, { type: 'webhook', url: 'https://hooks.example.test/amy', org_id: org.id }] });
+		const realm_id = await realm_with([amy, bo], org.id);
 
 		await send(realm_id, [realm_members_channel_id(realm_id)]);
 		expect(await InAppNotification.count({ where: { realm_id, user_id: null } as never })).toBe(1);

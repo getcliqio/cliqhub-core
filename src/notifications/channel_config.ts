@@ -19,8 +19,6 @@ const slack_config_schema = z.object({
 
 const email_config_schema = z.object({
 	to: z.string().min(1),
-	cc: z.string().optional(),
-	bcc: z.string().optional(),
 }).strict();
 
 const webhook_config_schema = z.object({
@@ -80,14 +78,14 @@ const email_destination = z.object({
 	address: z.string().min(1).optional(),
 	account: z.literal(true).optional().describe("Send to the channel owner's account email (personal channels)"),
 	members: z.literal(true).optional().describe("Send to each member of the channel's org or realm (built-in channels only)"),
-	cc: z.string().optional(),
-	bcc: z.string().optional(),
+	org_id: z.string().uuid().optional().describe("On a person's own channel, an extra address's org: it gets only that org's events (required there)"),
 });
 
 const webhook_destination = z.object({
 	type: z.literal('webhook'),
 	url: z.string().url(),
 	headers: z.record(z.string()).optional(),
+	org_id: z.string().uuid().optional().describe("On a person's own channel, the webhook's org: it gets only that org's events (required there)"),
 });
 
 const http_destination = z.object({
@@ -95,6 +93,7 @@ const http_destination = z.object({
 	url: z.string().url(),
 	method: z.enum(['POST', 'PUT']).optional().default('POST'),
 	headers: z.record(z.string()).optional(),
+	org_id: z.string().uuid().optional().describe("On a person's own channel, the destination's org: it gets only that org's events (required there)"),
 });
 
 const channel_ref_destination = z.object({

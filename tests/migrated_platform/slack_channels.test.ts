@@ -96,6 +96,15 @@ describe.skipIf(!has_postgres)('Slack channels through the app', () => {
         expect(slack.posts).toHaveLength(2);
     });
 
+    it('Send test posts in the Slack channel, on a realm’s channel and an org’s', async () => {
+        await connect();
+        const in_realm = await NotificationService.create_channel({ realm_id, name: 'deploys', destinations: [{ type: 'slack_channel', channel_id: 'C1DEPLOYS', name: 'deploys' }] });
+        const in_org = await NotificationService.create_channel({ org_id, name: 'first_test', destinations: [{ type: 'slack_channel', channel_id: 'C2GENERAL', name: 'general' }] });
+        expect(await NotificationService.test_channel(in_realm.id)).toEqual({ delivered: 1, errors: [] });
+        expect(await NotificationService.test_channel(in_org.id)).toEqual({ delivered: 1, errors: [] });
+        expect(slack.posts.map((p) => p.channel)).toEqual(['C1DEPLOYS', 'C2GENERAL']);
+    });
+
     it('a Hug’s link goes to the Hug in CliqHub', async () => {
         await connect();
         const deploys = await NotificationService.create_channel({ realm_id, name: 'deploys', destinations: [{ type: 'slack_channel', channel_id: 'C1DEPLOYS' }] });

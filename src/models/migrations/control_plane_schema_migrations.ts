@@ -1431,6 +1431,102 @@ async function backfill_per_user_channels(sq: Sequelize): Promise<void> {
     await migrate_gethugs_cutover(sq);
     await migrate_team_visibility(sq);
     await migrate_realm_team_delivery(sq);
+    await migrate_email_to_only(sq);
+    await migrate_personal_destinations_per_org(sq);
+}
+
+/**
+ * PLAN-personal-destinations-per-org.md step 2, once: a person's extra emails and webhooks (on their own channel, not
+ * their account email) belong to one org. Each one without an org becomes a copy per org the person is an active
+ * member of — nobody stops getting what they got — each copy recorded in that org's audit trail
+ * (`channel.destination_changed`, by the system, against the org's owner; never the address or URL). A person in no
+ * org: theirs are removed, recorded against their account. Safe to repeat: afterwards every one names an org.
+ * Frozen spec (prod before): see the plan.
+ */
+export async function migrate_personal_destinations_per_org(sq: Sequelize): Promise<void> {
+    if (sq.getDialect() !== 'postgres') return;
+    try {
+        await sq.transaction(async (t) => {
+            const q = (sql: string) => sq.query(sql, { transaction: t });
+            // The ones to move: on a person's own channel, an extra email (not the account's), a webhook or http, no org.
+            await q(`CREATE TEMP TABLE _pdo ON COMMIT DROP AS
+                SELECT d."id", d."channel_id", d."type", d."config", d."created_at", c."user_id", c."name" AS channel
+                FROM cliq."channel_destinations" d
+                JOIN cliq."notification_channels" c ON c."id" = d."channel_id"
+                WHERE c."user_id" IS NOT NULL
+                  AND (d."type" IN ('webhook', 'http') OR (d."type" = 'email' AND COALESCE(d."config"->>'account', '') <> 'true'))
+                  AND NOT (d."config" ? 'org_id')`);
+            const [copies] = await q(`
+                WITH made AS (
+                    INSERT INTO cliq."channel_destinations" ("id", "channel_id", "type", "config", "created_at")
+                    SELECT gen_random_uuid()::text, p."channel_id", p."type", p."config" || jsonb_build_object('org_id', m."org_id"::text), p."created_at"
+                    FROM _pdo p
+                    JOIN cliq."org_members" m ON m."user_id" = p."user_id" AND m."status" = 'active' AND m."deleted_at" IS NULL
+                    RETURNING "id", "channel_id", "type", "config"
+                )
+                INSERT INTO cliq."audit_log" ("id", "admin_id", "action", "target_type", "target_id", "details", "created_at")
+                SELECT gen_random_uuid(), o."owner_id", 'channel.destination_changed', 'org', o."id"::text,
+                       json_build_object('by', 'system', 'channel_id', made."channel_id", 'destination_id', made."id", 'type', made."type",
+                                         'reason', 'A person’s own email or webhook now belongs to one org: this copy gets this org’s events')::text,
+                       now()
+                FROM made JOIN cliq."orgs" o ON o."id" = (made."config"->>'org_id')::uuid
+                WHERE o."owner_id" IS NOT NULL
+                RETURNING "id"`) as [unknown[], unknown];
+            const [orphans] = await q(`
+                INSERT INTO cliq."audit_log" ("id", "admin_id", "action", "target_type", "target_id", "details", "created_at")
+                SELECT gen_random_uuid(), p."user_id", 'channel.destination_removed', 'user', p."user_id"::text,
+                       json_build_object('by', 'system', 'channel_id', p."channel_id", 'destination_id', p."id", 'type', p."type",
+                                         'reason', 'A person’s own email or webhook now belongs to one org, and they are in none')::text,
+                       now()
+                FROM _pdo p
+                WHERE NOT EXISTS (SELECT 1 FROM cliq."org_members" m WHERE m."user_id" = p."user_id" AND m."status" = 'active' AND m."deleted_at" IS NULL)
+                RETURNING "id"`) as [unknown[], unknown];
+            const [moved] = await q(`DELETE FROM cliq."channel_destinations" d USING _pdo p WHERE d."id" = p."id" RETURNING d."id"`) as [unknown[], unknown];
+            if (moved.length > 0) _mig_log.info('personal_destinations_per_org_migrated', { destinations: moved.length, copies_audited: copies.length, removed_no_org: orphans.length });
+        });
+    } catch (err) {
+        _mig_log.error('personal_destinations_per_org_migration_failed', { error: (err as Error)?.message ?? String(err) });
+    }
+}
+
+/**
+ * Email destinations are To only (2026-11-29): no Cc or Bcc. An email destination's Cc addresses join its To (they
+ * were seen by everyone already, so they keep getting it); its Bcc addresses are removed — moving them to To would show
+ * them to the others — and each removal is recorded in the org's audit trail (the channel, never the addresses), by
+ * the system, against the org's owner. Safe to repeat: afterwards no email destination has `cc` or `bcc`.
+ */
+export async function migrate_email_to_only(sq: Sequelize): Promise<void> {
+    if (sq.getDialect() !== 'postgres') return;
+    try {
+        await sq.transaction(async (t) => {
+            const [audit] = await sq.query(
+                `INSERT INTO cliq."audit_log" ("id", "admin_id", "action", "target_type", "target_id", "details", "created_at")
+                 SELECT gen_random_uuid(), o."owner_id", 'channel.destination_changed', 'org', o."id"::text,
+                        json_build_object('by', 'system', 'channel_id', c."id", 'channel', c."name", 'destination_id', d."id", 'type', 'email',
+                                          'reason', 'Email destinations are To only: its Bcc addresses were removed')::text,
+                        now()
+                 FROM cliq."channel_destinations" d
+                 JOIN cliq."notification_channels" c ON c."id" = d."channel_id"
+                 LEFT JOIN cliq."realms" r ON r."id" = c."realm_id"
+                 JOIN cliq."orgs" o ON o."id" = COALESCE(c."org_id", r."org_id")
+                 WHERE d."type" = 'email' AND btrim(COALESCE(d."config"->>'bcc', '')) <> '' AND o."owner_id" IS NOT NULL
+                 RETURNING "id"`,
+                { transaction: t },
+            ) as [unknown[], unknown];
+            const [changed] = await sq.query(
+                `UPDATE cliq."channel_destinations"
+                 SET "config" = CASE WHEN btrim(COALESCE("config"->>'cc', '')) = '' THEN "config"
+                                     ELSE jsonb_set("config", '{address}', to_jsonb(concat_ws(', ', NULLIF(btrim(COALESCE("config"->>'address', '')), ''), btrim("config"->>'cc'))))
+                                END - 'cc' - 'bcc'
+                 WHERE "type" = 'email' AND ("config" ? 'cc' OR "config" ? 'bcc')
+                 RETURNING "id"`,
+                { transaction: t },
+            ) as [unknown[], unknown];
+            if (changed.length > 0) _mig_log.info('email_to_only_migrated', { destinations: changed.length, bcc_removed: audit.length });
+        });
+    } catch (err) {
+        _mig_log.error('email_to_only_migration_failed', { error: (err as Error)?.message ?? String(err) });
+    }
 }
 
 /** `cliq.settings` key marking the one-time confirmation of existing daemon team rows (PLAN-realm-team-delivery). */

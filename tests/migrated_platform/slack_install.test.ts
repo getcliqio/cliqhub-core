@@ -49,6 +49,8 @@ describe.skipIf(!has_postgres)('connecting Slack', () => {
         orgs.push(org_id);
     });
     afterEach(async () => {
+        // Each test's orgs disconnected, so the next one's are the only ones on the fake workspace.
+        await get_sequelize().query('DELETE FROM cliq.slack_installs WHERE org_id IN (:orgs)', { replacements: { orgs } });
         restore();
         await slack.close();
     });
@@ -115,5 +117,17 @@ describe.skipIf(!has_postgres)('connecting Slack', () => {
         expect(await audits('slack.disconnected')).toHaveLength(1);
         expect(await SlackInstallService.remove(org_id, ann)).toMatchObject({ status: 'not_connected' });
         expect(slack.calls.filter((c) => c.method === 'auth.revoke')).toHaveLength(1);
+    });
+
+    it('two orgs on one Slack workspace share its token: the first to disconnect leaves it working; the last revokes it', async () => {
+        const other = (await Org.create({ slug: uid(), display_name: 'Beta', status: 'active', owner_id: ann, activated_at: new Date() } as never)).id;
+        orgs.push(other);
+        await SlackInstallService.complete(org_id, ann, state_of((await SlackInstallService.start(org_id, ann)).authorize_url), 'good');
+        await SlackInstallService.complete(other, ann, state_of((await SlackInstallService.start(other, ann)).authorize_url), 'good');
+        expect(await SlackInstallService.remove(org_id, ann)).toMatchObject({ status: 'not_connected' });
+        expect(slack.calls.filter((c) => c.method === 'auth.revoke')).toHaveLength(0);
+        expect(await SlackInstallService.get(other)).toMatchObject({ status: 'connected' });
+        expect(await SlackInstallService.remove(other, ann)).toMatchObject({ status: 'not_connected' });
+        expect(slack.calls.filter((c) => c.method === 'auth.revoke').map((c) => c.authorization)).toEqual([`Bearer ${FAKE_TOKEN}`]);
     });
 });

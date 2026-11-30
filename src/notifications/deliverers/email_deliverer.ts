@@ -8,7 +8,7 @@
  *     records the attempt in `email_deliveries` and reports `sent`, which
  *     the org event's `email_sent` is built from.
  *   - {@link EmailDeliverer.deliver} sends any event to a channel's fixed
- *     addresses (`to` / `cc` / `bcc` in the destination config), or, for a
+ *     addresses (`to` in the destination config — To only, no Cc or Bcc), or, for a
  *     personal channel's `account: true` destination, to the owner's current
  *     account email.
  *
@@ -157,7 +157,7 @@ export class EmailDeliverer extends AbstractChannelDeliverer {
 	 * nobody sees anyone else's address. Without a configured transport it sends
 	 * nothing and returns.
 	 *
-	 * @param config - `{ to, cc?, bcc? }`, `{ account: true }` or `{ members: true }` from the email destination.
+	 * @param config - `{ to }`, `{ account: true }` or `{ members: true }` from the email destination.
 	 * @throws Error when the transport refuses or fails to send (for members: when every send failed).
 	 * @param payload - The notification payload.
 	 * @param context - The channel being delivered (needed for `account: true`).
@@ -176,16 +176,12 @@ export class EmailDeliverer extends AbstractChannelDeliverer {
 		if (to.length === 0 && config.account === true) {
 			to = await account_address(context?.channel_id);
 		}
-		let cc = addresses(config.cc);
-		let bcc = addresses(config.bcc);
 		// Once per event: an address this event already emailed is left out.
 		const sends = context?.sends;
 		if (sends) {
 			const fresh = (list: EmailAddress[]) => list.filter((a) => sends.take(`email|${a.email.toLowerCase()}`));
-			const any_before = to.length + cc.length + bcc.length > 0;
-			to = fresh(to); cc = fresh(cc); bcc = fresh(bcc);
-			if (to.length === 0 && cc.length > 0) { to = cc; cc = []; }
-			if (to.length === 0 && bcc.length > 0) { to = bcc; bcc = []; }
+			const any_before = to.length > 0;
+			to = fresh(to);
 			if (any_before && to.length === 0) {
 				log.debug('email_already_sent', { event: payload.event, channel_id: context?.channel_id ?? null });
 				return;
@@ -204,7 +200,7 @@ export class EmailDeliverer extends AbstractChannelDeliverer {
 		const rendered = render_channel_email(payload, public_app_url());
 		try {
 			await this._sender.send({
-				to, cc, bcc,
+				to,
 				subject: rendered.subject, html: rendered.html, text: rendered.text, tags: [payload.event],
 			});
 		} catch (err) {

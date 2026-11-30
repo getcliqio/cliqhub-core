@@ -7,6 +7,7 @@ import { NotificationService } from '../services/notification.service.js';
 import { OrgSeedService, default_rule_specs, ORG_EMAIL_CHANNEL_KEY } from '../services/org_seed.service.js';
 import { raise_unknown_channel } from './unknown_channel.js';
 import { get_deliverer } from './deliverers/index.js';
+import { event_org_id } from './event_org.js';
 import {
 	event_title,
 	is_channel_provider,
@@ -570,9 +571,12 @@ async function deliver_destinations(
 			continue;
 		}
 
+		// A person's own destination in one org (Slack DMs, an extra email, a webhook) takes only that org's events.
+		const for_org = (dest as { org_id?: unknown }).org_id;
+		if (typeof for_org === 'string' && for_org && await event_org_id(payload) !== for_org) continue;
+
 		const config = destination_to_config(dest);
-		// A Slack channel posts through the Slack app (the `slack` deliverer); an http destination is a webhook.
-		const provider = dest.type === 'http' ? 'webhook' : dest.type === 'slack_channel' || dest.type === 'slack_dm' ? 'slack' : dest.type;
+		const provider = destination_provider(dest.type);
 
 		if (!is_channel_provider(provider)) {
 			log.warn(`skip destination: unsupported type '${dest.type}'`);
@@ -615,6 +619,14 @@ async function deliver_destinations(
 }
 
 /**
+ * The deliverer a destination type goes through: a Slack channel or Slack DMs post through the Slack app (the `slack`
+ * deliverer); an http destination is a webhook; the rest are their own.
+ */
+export function destination_provider(type: string): string {
+	return type === 'http' ? 'webhook' : type === 'slack_channel' || type === 'slack_dm' ? 'slack' : type;
+}
+
+/**
  * Convert a typed destination to the flat config object a deliverer expects.
  */
 export function destination_to_config(dest: Destination): Record<string, unknown> {
@@ -624,7 +636,7 @@ export function destination_to_config(dest: Destination): Record<string, unknown
 		case 'slack_dm':
 			return { org_id: dest.org_id, user_id: dest.user_id, name: dest.name };
 		case 'email':
-			return { to: dest.address, cc: dest.cc, bcc: dest.bcc, account: dest.account, members: dest.members };
+			return { to: dest.address, account: dest.account, members: dest.members };
 		case 'webhook':
 			return { url: dest.url, headers: dest.headers };
 		case 'http':
@@ -711,6 +723,8 @@ async function to_payload(event: SubmittedEvent): Promise<NotificationPayload> {
 		title: default_title(event, run_name, phase),
 		message: default_message(event, run_name, daemon_name),
 		realm_id: event.realm_id,
+		// Its org, when the event names one (an org-wide event); a realm's event is its realm's org (see event_org).
+		org_id: event.org_id ? String(event.org_id) : null,
 		team_slug: event.team,
 		run_id: event.run_id,
 		phase_name: event.phase,
