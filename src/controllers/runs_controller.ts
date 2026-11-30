@@ -210,11 +210,25 @@ export class RunController extends BaseController {
             context_labels: body.context_labels,
             execution_type: body.execution_type,
             origin: body.origin,
-            started_by: await this.started_by_for_new_run(req as unknown as ExpressRequest, body.started_by_user_id, realm_id),
+            started_by: await this.parent_started_by(body.parent_run_id, realm_id)
+                ?? await this.started_by_for_new_run(req as unknown as ExpressRequest, body.started_by_user_id, realm_id),
         });
         const data: RunCreateData = { run_id };
         log.info('run_created', { run_id });
         this.ok(res, data);
+    }
+
+    /**
+     * A sub-team run was started by whoever started its main run, not by the daemon reporting it.
+     * Without this, a daemon token's sub-runs were credited to the token's creator. Only a parent in
+     * the same realm counts; null when there is no parent or it has no starter.
+     */
+    private async parent_started_by(parent_run_id: string | undefined, realm_id: string | undefined): Promise<string | null> {
+        if (!parent_run_id) return null;
+        const parent = await RunService.get(parent_run_id) as { started_by?: string | null; realm_id?: string | null } | null;
+        if (!parent?.started_by) return null;
+        if (realm_id && parent.realm_id && parent.realm_id !== realm_id) return null;
+        return parent.started_by;
     }
 
     /**

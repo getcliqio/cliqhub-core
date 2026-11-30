@@ -32,7 +32,7 @@ import { realm_members_channel_id } from '../../src/notifications/defaults.js';
 import { InAppNotification, NotificationChannel, NotificationPersonSetting, NotificationRule, Realm, RealmDispatchQueue, RealmMember, Run, Setting, User } from '../../src/models/index.js';
 import { get_sequelize } from '../../src/db/sequelize.js';
 import {
-	PERSON_SETTINGS_SEED_MIGRATION_KEY, RUN_STARTED_BY_MIGRATION_KEY, migrate_person_settings_seed, migrate_run_started_by,
+	PERSON_SETTINGS_SEED_MIGRATION_KEY, RUN_STARTED_BY_MIGRATION_KEY, SUB_RUN_STARTED_BY_MIGRATION_KEY, migrate_person_settings_seed, migrate_run_started_by, migrate_sub_run_started_by,
 } from '../../src/models/migrations/control_plane_schema_migrations.js';
 
 const has_postgres = await postgres_reachable();
@@ -72,10 +72,10 @@ describe.skipIf(!has_postgres)('the person layer; who started a run', () => {
 	let owner_email = '';
 	const emailed = () => stub.sent.flatMap((m) => [...m.to, ...(m.cc ?? []), ...(m.bcc ?? [])].map((a) => a.email)).filter((e) => e !== owner_email).sort();
 	const event = (realm_id: string, type: string, run_id?: string) => NotificationFanOutService.notify_realm({ type, realm_id, run_id, title: type, message: 'x', payload: {} } as never);
-	async function run_by(realm_id: string, started_by: string | null) {
+	async function run_by(realm_id: string, started_by: string | null, parent_run_id?: string) {
 		const run_id = `run-${uid()}`;
 		runs.push(run_id);
-		await RunService.create(workspace_id, `team-${uid()}`, { run_id, realm_id, started_by });
+		await RunService.create(workspace_id, `team-${uid()}`, { run_id, realm_id, started_by, ...(parent_run_id ? { parent_run_id, parent_phase: 'build' } : {}) });
 		return run_id;
 	}
 
@@ -199,5 +199,28 @@ describe.skipIf(!has_postgres)('the person layer; who started a run', () => {
 		await migrate_person_settings_seed(get_sequelize()); // once
 		expect(await NotificationPersonSetting.count({ where: { user_id: amy.id } })).toBe(MY_RUNS_SEEDED_ON.length);
 		await RealmDispatchQueue.destroy({ where: { run_id } as never });
+	});
+
+	it('one-time: sub-team runs credited to the daemon token\'s owner take their main run\'s starter — once', async () => {
+		const amy = await person();
+		const token_owner = await person();
+		const realm_id = await realm_with([amy, token_owner]);
+		const main = await run_by(realm_id, amy.id);
+		const sub = await run_by(realm_id, token_owner.id, main);
+		const sub_sub = await run_by(realm_id, token_owner.id, sub);
+		const orphan_main = await run_by(realm_id, null);
+		const orphan_sub = await run_by(realm_id, token_owner.id, orphan_main);
+
+		await Setting.destroy({ where: { key: SUB_RUN_STARTED_BY_MIGRATION_KEY } });
+		await migrate_sub_run_started_by(get_sequelize());
+		const by = async (id: string) => (await Run.findByPk(id, { raw: true }))?.started_by;
+		expect(await by(sub)).toBe(amy.id);
+		expect(await by(sub_sub)).toBe(amy.id);
+		expect(await by(main)).toBe(amy.id);
+		expect(await by(orphan_sub)).toBe(token_owner.id); // main run has no starter: left alone
+
+		await Run.update({ started_by: token_owner.id } as never, { where: { run_id: sub } });
+		await migrate_sub_run_started_by(get_sequelize()); // once
+		expect(await by(sub)).toBe(token_owner.id);
 	});
 });
