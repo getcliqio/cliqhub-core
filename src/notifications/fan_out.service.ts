@@ -582,7 +582,8 @@ async function deliver_destinations(
 		}
 
 		const config = destination_to_config(dest);
-		const provider = dest.type === 'http' ? 'webhook' : dest.type;
+		// A Slack channel posts through the Slack app (the `slack` deliverer); an http destination is a webhook.
+		const provider = dest.type === 'http' ? 'webhook' : dest.type === 'slack_channel' || dest.type === 'slack_dm' ? 'slack' : dest.type;
 
 		if (!is_channel_provider(provider)) {
 			log.warn(`skip destination: unsupported type '${dest.type}'`);
@@ -602,8 +603,8 @@ async function deliver_destinations(
 			}
 		}
 
-		// Once per event: a Slack or webhook URL already posted to is skipped.
-		const url = provider === 'slack' ? config.webhook_url : provider === 'webhook' ? config.url : null;
+		// Once per event: a Slack channel or webhook URL already posted to is skipped.
+		const url = provider === 'slack' ? (config.channel_id ?? (config.user_id ? `dm:${String(config.org_id)}:${String(config.user_id)}` : null)) : provider === 'webhook' ? config.url : null;
 		if (context?.sends && typeof url === 'string' && url && !context.sends.take(`${provider}|${url}`)) {
 			any_success = true;
 			continue;
@@ -629,8 +630,10 @@ async function deliver_destinations(
  */
 export function destination_to_config(dest: Destination): Record<string, unknown> {
 	switch (dest.type) {
-		case 'slack':
-			return { webhook_url: dest.webhook_url };
+		case 'slack_channel':
+			return { channel_id: dest.channel_id, name: dest.name };
+		case 'slack_dm':
+			return { org_id: dest.org_id, user_id: dest.user_id, name: dest.name };
 		case 'email':
 			return { to: dest.address, cc: dest.cc, bcc: dest.bcc, account: dest.account, members: dest.members };
 		case 'webhook':

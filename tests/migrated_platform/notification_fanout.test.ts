@@ -21,7 +21,8 @@ const uid = () => `fanout-${Date.now()}-${Math.random().toString(36).slice(2, 8)
  *  org_id resolution (Realm.org_id is NOT NULL). */
 const test_user_id = hub_legacy_uuid(1);
 
-const slack_dest = (url = 'https://hooks.slack.com/services/T/B/X') => [{ type: 'slack', webhook_url: url }];
+// Rule dispatch is what these check; a webhook is the endpoint (Slack goes through the app: slack_channels.test.ts).
+const hook_dest = (url = 'https://hooks.example.test/in') => [{ type: 'webhook', url }];
 
 beforeAll(async () => {
     if (!has_postgres) return;
@@ -45,7 +46,7 @@ afterAll(async () => {
 });
 
 describe.skipIf(!has_postgres)('Notification fan-out on event submit', () => {
-    it('dispatches slack deliverer for matching group rule', async () => {
+    it('dispatches the channel’s destination for a matching group rule', async () => {
         const fetch_mock = vi.fn().mockResolvedValue({ ok: true });
         vi.stubGlobal('fetch', fetch_mock);
 
@@ -53,7 +54,7 @@ describe.skipIf(!has_postgres)('Notification fan-out on event submit', () => {
         const channel = await NotificationService.create_channel({
             realm_id: realm.id,
             name: uid(),
-            destinations: slack_dest(),
+            destinations: hook_dest(),
         });
         await NotificationService.set_rule({
             realm_id: realm.id,
@@ -71,8 +72,7 @@ describe.skipIf(!has_postgres)('Notification fan-out on event submit', () => {
 
         expect(event.notifications).toBe('dispatched');
         expect(fetch_mock).toHaveBeenCalled();
-        const body = JSON.parse(fetch_mock.mock.calls[0][1].body as string) as { text: string };
-        expect(body.text).toContain('boom');
+        expect(String(fetch_mock.mock.calls[0][1].body)).toContain('boom');
     });
 
     it('no rules → nothing is sent (the realm defaults are ordinary rules; no hidden all-users fallback)', async () => {
@@ -95,7 +95,7 @@ describe.skipIf(!has_postgres)('Notification fan-out on event submit', () => {
             realm_id: null,
             org_id: hub_legacy_uuid(1),
             name: uid(),
-            destinations: slack_dest(),
+            destinations: hook_dest(),
         });
         await NotificationService.set_rule({
             org_id: hub_legacy_uuid(1),
@@ -123,7 +123,7 @@ describe.skipIf(!has_postgres)('Notification fan-out on event submit', () => {
         expect(event.notifications).toBe('skipped');
     });
 
-    it('dispatches Slack for run.started and phase.escalated when rules exist', async () => {
+    it('dispatches for run.started and phase.escalated when rules exist', async () => {
         const fetch_mock = vi.fn().mockResolvedValue({ ok: true });
         vi.stubGlobal('fetch', fetch_mock);
 
@@ -131,7 +131,7 @@ describe.skipIf(!has_postgres)('Notification fan-out on event submit', () => {
         const channel = await NotificationService.create_channel({
             realm_id: realm.id,
             name: uid(),
-            destinations: slack_dest(),
+            destinations: hook_dest(),
         });
         for (const sel of ['run.*', 'phase.*']) {
             await NotificationService.set_rule({
@@ -158,10 +158,7 @@ describe.skipIf(!has_postgres)('Notification fan-out on event submit', () => {
             });
             expect(event.notifications).toBe('dispatched');
             expect(fetch_mock).toHaveBeenCalled();
-            const texts = fetch_mock.mock.calls.map((call) => {
-                const body = JSON.parse((call[1] as { body: string }).body) as { text: string };
-                return body.text;
-            });
+            const texts = fetch_mock.mock.calls.map((call) => String((call[1] as { body: string }).body));
             expect(texts.some((t) => t.includes(c.message))).toBe(true);
         }
     });

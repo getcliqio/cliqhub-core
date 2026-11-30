@@ -86,7 +86,7 @@ describe.skipIf(!configured || !has_postgres)('the getHugs reconcile, live (loca
         await RealmService.create(owner.id, 'default', 'Main', { org_id: org.id });
         const ops = await RealmService.create(owner.id, uid(), 'Ops', { org_id: org.id });
         await NotificationService.create_channel({ org_id: org.id, name: 'alerts', destinations: [{ type: 'email', address: 'ops@cliq.test' }] });
-        await NotificationService.create_channel({ realm_id: ops.id, name: 'oncall', destinations: [{ type: 'channel_ref', name: 'alerts' }, { type: 'slack', webhook_url: 'https://devops.slack.com' }] });
+        await NotificationService.create_channel({ realm_id: ops.id, name: 'oncall', destinations: [{ type: 'channel_ref', name: 'alerts' }, { type: 'slack_channel', channel_id: 'C2DEVOPS' }] });
 
         const first = await gethugs_reconcile(org.id, partner);
         expect(first.gethugs_org_id).toMatch(/^org_/);

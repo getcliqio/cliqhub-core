@@ -142,6 +142,8 @@ const MATRIX: Record<string, Row> = {
     'POST /v1/slack/start_install': { expect: ACME_ADMIN_PERM },
     'POST /v1/slack/complete_install': { expect: ACME_ADMIN_PERM },
     'POST /v1/slack/remove_install': { expect: ACME_ADMIN_PERM },
+    'POST /v1/slack/get_channels': { expect: ACME_MEMBER },
+    'POST /v1/slack/get_people': { expect: ACME_MEMBER },
     'POST /v1/orgs/delete': { expect: ACME_OWNER_ONLY },
     'POST /v1/orgs/remove_member': { expect: ACME_ADMIN_PERM },
     'POST /v1/orgs/create_role': { expect: ACME_ADMIN_PERM },

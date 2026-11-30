@@ -1,8 +1,8 @@
 /**
  * PLAN-personal-channel, Core B — on a real Postgres:
  *  - "All realm members" reaches each member their way: one shared in-app notice for the realm (no personal
- *    in-app copies), plus each member's personal channel's other destinations (account email, Slack…).
- *  - Once per event: the same email address, Slack URL or inbox gets the event once, however many channels
+ *    in-app copies), plus each member's personal channel's other destinations (account email, webhooks…).
+ *  - Once per event: the same email address, webhook URL or inbox gets the event once, however many channels
  *    reach it.
  *  - Suspended members aren't reached; the one-time cleanup drops the built-ins' own "email every member".
  */
@@ -97,29 +97,29 @@ describe.skipIf(!has_postgres)('members reached their way; once per event', () =
 		restore_env();
 	});
 
-	it('"All realm members": one shared in-app notice; each member by their own email and Slack; no personal in-app copies', async () => {
+	it('"All realm members": one shared in-app notice; each member by their own email and webhook; no personal in-app copies', async () => {
 		const amy = await person();
 		const bo = await person();
-		await NotificationService.update_channel({ id: amy.channel_id, destinations: [{ type: 'cliqhub' }, { type: 'email', account: true }, { type: 'slack', webhook_url: 'https://hooks.slack.com/services/T/B/amy' }] });
+		await NotificationService.update_channel({ id: amy.channel_id, destinations: [{ type: 'cliqhub' }, { type: 'email', account: true }, { type: 'webhook', url: 'https://hooks.example.test/amy' }] });
 		const realm_id = await realm_with([amy, bo]);
 
 		await send(realm_id, [realm_members_channel_id(realm_id)]);
 		expect(await InAppNotification.count({ where: { realm_id, user_id: null } as never })).toBe(1);
 		expect(await InAppNotification.count({ where: { user_id: [amy.id, bo.id] } as never })).toBe(0);
 		expect(emailed()).toEqual([amy.email, bo.email].sort());
-		expect(posts).toEqual(['https://hooks.slack.com/services/T/B/amy']);
+		expect(posts).toEqual(['https://hooks.example.test/amy']);
 	});
 
-	it('once per event: an address or Slack URL reached by two channels gets it once', async () => {
+	it('once per event: an address or webhook URL reached by two channels gets it once', async () => {
 		const amy = await person();
 		const realm_id = await realm_with([amy]);
-		const team = await NotificationService.create_channel({ realm_id, name: `team-${uid()}`.slice(0, 40), destinations: [{ type: 'email', address: `${amy.email}, lead@cliq.test` }, { type: 'slack', webhook_url: 'https://hooks.slack.com/services/T/B/team' }] });
-		const also = await NotificationService.create_channel({ realm_id, name: `also-${uid()}`.slice(0, 40), destinations: [{ type: 'slack', webhook_url: 'https://hooks.slack.com/services/T/B/team' }] });
+		const team = await NotificationService.create_channel({ realm_id, name: `team-${uid()}`.slice(0, 40), destinations: [{ type: 'email', address: `${amy.email}, lead@cliq.test` }, { type: 'webhook', url: 'https://hooks.example.test/team' }] });
+		const also = await NotificationService.create_channel({ realm_id, name: `also-${uid()}`.slice(0, 40), destinations: [{ type: 'webhook', url: 'https://hooks.example.test/team' }] });
 		channels.push(team.id, also.id);
 
 		await send(realm_id, [realm_members_channel_id(realm_id), team.id, also.id]);
 		expect(emailed()).toEqual([amy.email, 'lead@cliq.test'].sort());
-		expect(posts).toEqual(['https://hooks.slack.com/services/T/B/team']);
+		expect(posts).toEqual(['https://hooks.example.test/team']);
 	});
 
 	it('a person reached directly and through the realm in the same event: one in-app notice (the shared one)', async () => {

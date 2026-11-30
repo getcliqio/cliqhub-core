@@ -74,6 +74,16 @@ export class SlackApi {
         await this.call('auth.revoke', {}, bearer(token));
     }
 
+    /** One page of the channels the app can post in: public ones, and private ones it was invited to (not archived). */
+    async conversations_list(token: string, cursor?: string): Promise<{ items: SlackChannel[]; next: string | null }> {
+        const r = await this.call('conversations.list', { types: 'public_channel,private_channel', exclude_archived: 'true', limit: '1000', ...(cursor ? { cursor } : {}) }, bearer(token));
+        const items = ((r.channels as unknown[]) ?? []).flatMap((c) => {
+            const x = c as { id?: unknown; name?: unknown; is_private?: unknown; is_archived?: unknown };
+            return typeof x.id === 'string' && typeof x.name === 'string' && x.is_archived !== true ? [{ id: x.id, name: x.name, is_private: x.is_private === true }] : [];
+        });
+        return { items, next: next_cursor(r) };
+    }
+
     /** One page of the workspace's people (bots, guests and deactivated people left out). */
     async users_list(token: string, cursor?: string): Promise<{ items: SlackPerson[]; next: string | null }> {
         const r = await this.call('users.list', { limit: '1000', ...(cursor ? { cursor } : {}) }, bearer(token));
@@ -151,6 +161,13 @@ export class SlackApi {
 }
 
 const bearer = (token: string) => ({ authorization: `Bearer ${token}` });
+
+/** A Slack channel the app can post in. */
+export interface SlackChannel {
+    id: string;
+    name: string;
+    is_private: boolean;
+}
 
 /** A person in the Slack workspace. */
 export interface SlackPerson {

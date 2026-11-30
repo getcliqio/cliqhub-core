@@ -96,8 +96,8 @@ describe.skipIf(!has_postgres)('one personal channel per person', () => {
 
         await expect(NotificationService.update_channel({ id, destinations: [{ type: 'email', account: true }] }))
             .rejects.toMatchObject({ status: 422 });
-        await NotificationService.update_channel({ id, destinations: [{ type: 'cliqhub' }, { type: 'slack', webhook_url: 'https://hooks.slack.com/services/T/B/x' }] });
-        expect((await ChannelDestination.findAll({ where: { channel_id: id }, raw: true })).map((d) => d.type).sort()).toEqual(['cliqhub', 'slack']);
+        await NotificationService.update_channel({ id, destinations: [{ type: 'cliqhub' }, { type: 'slack_channel', channel_id: 'C1DEPLOYS' }] });
+        expect((await ChannelDestination.findAll({ where: { channel_id: id }, raw: true })).map((d) => d.type).sort()).toEqual(['cliqhub', 'slack_channel']);
     });
 
     const reached = async (name: string, realm_id: string) => (await NotificationService.find_realm_usable_channels(name, realm_id)).map((c) => c.id);

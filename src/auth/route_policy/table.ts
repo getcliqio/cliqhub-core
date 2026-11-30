@@ -105,6 +105,8 @@ export const ROUTE_POLICY: Record<string, Policy> = {
     'POST /v1/slack/start_install': org(ORG, 'org.settings'),
     'POST /v1/slack/complete_install': org(ORG, 'org.settings'),
     'POST /v1/slack/remove_install': org(ORG, 'org.settings'),
+    'POST /v1/slack/get_channels': org(ORG, 'member'),
+    'POST /v1/slack/get_people': org(ORG, 'member'),
     'POST /v1/orgs/mesh/get': org(ORG, 'member'),
     'POST /v1/orgs/mesh/update': org(ORG, 'org.settings'),
     'POST /v1/orgs/delete': org(ORG, 'org.delete'),

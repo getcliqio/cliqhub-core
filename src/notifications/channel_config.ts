@@ -11,8 +11,10 @@ import {
 // Legacy single-provider config schemas (backward compat)
 // ---------------------------------------------------------------------------
 
+/** A Slack channel the org's Slack app posts in (PLAN-cliqhub-slack-app.md; incoming webhooks are gone). */
 const slack_config_schema = z.object({
-	webhook_url: z.string().url(),
+	channel_id: z.string().regex(/^[CG][A-Z0-9]{2,}$/),
+	name: z.string().optional(),
 }).strict();
 
 const email_config_schema = z.object({
@@ -44,9 +46,14 @@ export const CONFIG_SCHEMA_BY_PROVIDER: Record<ChannelProvider, ZodTypeAny> = {
 // Destination schemas (v2 — multi-destination channels)
 // ---------------------------------------------------------------------------
 
-const slack_destination = z.object({
-	type: z.literal('slack'),
-	webhook_url: z.string().url(),
+/**
+ * A Slack channel, posted in through CliqHub's Slack app (PLAN-cliqhub-slack-app.md): picked from the org's Slack
+ * workspace (`slack/get_channels`); `name` is kept current from Slack. Slack incoming webhooks are gone (2026-11-29).
+ */
+const slack_channel_destination = z.object({
+	type: z.literal('slack_channel'),
+	channel_id: z.string().regex(/^[CG][A-Z0-9]{2,}$/, 'A Slack channel id (C… or G…), as the Slack channel picker gives it'),
+	name: z.string().min(1).max(200).optional().describe('The Slack channel\'s name (kept current from Slack)'),
 });
 
 /**
@@ -55,6 +62,19 @@ const slack_destination = z.object({
  * each of the channel's members at their account address (`members: true`).
  * Account and members addresses are resolved when sending.
  */
+/**
+ * A person's own Slack DMs from CliqHub's Slack app, in one org's Slack (PLAN-cliqhub-slack-app.md step 3): only on a
+ * personal channel, only that org's events. Added with just `org_id` (matched by the person's account email in that
+ * Slack) or with `user_id` (the account they picked); CliqHub fills in `team_id` and `name`.
+ */
+const slack_dm_destination = z.object({
+	type: z.literal('slack_dm'),
+	org_id: z.string().uuid(),
+	user_id: z.string().regex(/^[UW][A-Z0-9]{2,}$/, 'A Slack person id (U…), as the Slack people picker gives it').optional(),
+	team_id: z.string().optional(),
+	name: z.string().max(200).optional(),
+});
+
 const email_destination = z.object({
 	type: z.literal('email'),
 	address: z.string().min(1).optional(),
@@ -87,7 +107,8 @@ const cliqhub_destination = z.object({
 });
 
 export const destination_schema = z.discriminatedUnion('type', [
-	slack_destination,
+	slack_channel_destination,
+	slack_dm_destination,
 	email_destination,
 	webhook_destination,
 	http_destination,
@@ -106,7 +127,7 @@ export const destinations_array_schema = z.array(destination_schema).min(1);
 
 /** All recognized destination type strings. */
 export const DESTINATION_TYPES = [
-	'slack', 'email', 'webhook', 'http', 'channel_ref', 'cliqhub',
+	'slack_channel', 'slack_dm', 'email', 'webhook', 'http', 'channel_ref', 'cliqhub',
 ] as const;
 export type DestinationType = (typeof DESTINATION_TYPES)[number];
 
@@ -148,7 +169,7 @@ export function parse_channel_config(
 	);
 }
 
-const SECRET_KEYS = new Set(['password', 'webhook_url', 'url']);
+const SECRET_KEYS = new Set(['password', 'url']);
 
 export function mask_channel_config(
 	provider: ChannelProvider,
@@ -158,10 +179,6 @@ export function mask_channel_config(
 
 	if (typeof masked.password === 'string' && masked.password.length > 0) {
 		masked.password = '***';
-	}
-
-	if (provider === 'slack' && typeof masked.webhook_url === 'string') {
-		masked.webhook_url = mask_url(masked.webhook_url);
 	}
 
 	if (provider === 'webhook' && typeof masked.url === 'string') {

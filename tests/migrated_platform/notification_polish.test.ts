@@ -38,7 +38,7 @@ describe('event titles and destination order (pure)', () => {
 
 	it('destinations sort in-app, email, then the rest (stable within a type)', () => {
 		const rows = [
-			{ id: 'b', type: 'email', created_at: 2 }, { id: 'c', type: 'slack', created_at: 1 },
+			{ id: 'b', type: 'email', created_at: 2 }, { id: 'c', type: 'slack_channel', created_at: 1 },
 			{ id: 'a', type: 'cliqhub', created_at: 3 }, { id: 'd', type: 'email', created_at: 1 },
 		];
 		expect(sort_destination_rows(rows).map((r) => r.id)).toEqual(['a', 'd', 'b', 'c']);
@@ -100,10 +100,10 @@ describe.skipIf(!has_postgres)('one notification per run end', () => {
 	it('channel destinations come back in-app first, then email', async () => {
 		const ch = await NotificationService.create_channel({
 			org_id: OWNER, name: `order-${uid()}`,
-			destinations: [{ type: 'email', address: 'x@cliq.test' }, { type: 'slack', webhook_url: 'https://hooks.slack.com/x' }, { type: 'cliqhub' }],
+			destinations: [{ type: 'email', address: 'x@cliq.test' }, { type: 'slack_channel', channel_id: 'C1DEPLOYS' }, { type: 'cliqhub' }],
 		});
 		const got = await NotificationService.get_channel(ch.id);
-		expect(got.destinations.map((d) => d.type)).toEqual(['cliqhub', 'email', 'slack']);
+		expect(got.destinations.map((d) => d.type)).toEqual(['cliqhub', 'email', 'slack_channel']);
 	});
 });
 

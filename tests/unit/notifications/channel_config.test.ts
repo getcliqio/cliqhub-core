@@ -10,14 +10,16 @@ import {
 } from '../../../src/notifications/channel_config.js';
 
 describe('parse_channel_config', () => {
-	it('accepts valid slack config', () => {
+	it('accepts valid slack config (a Slack channel through the app)', () => {
 		const config = parse_channel_config('slack', {
-			webhook_url: 'https://hooks.slack.com/services/T/B/X',
+			channel_id: 'C1DEPLOYS',
 		});
-		expect(config.webhook_url).toContain('hooks.slack.com');
+		expect(config.channel_id).toBe('C1DEPLOYS');
+		// Slack incoming webhooks are gone (PLAN-cliqhub-slack-app.md).
+		expect(() => parse_channel_config('slack', { webhook_url: 'https://hooks.slack.com/services/T/B/X' })).toThrow(ApiError);
 	});
 
-	it('rejects slack without webhook_url', () => {
+	it('rejects slack without channel_id', () => {
 		expect(() => parse_channel_config('slack', {})).toThrow(ApiError);
 	});
 
@@ -65,13 +67,6 @@ describe('parse_channel_config', () => {
 });
 
 describe('mask_channel_config', () => {
-	it('masks slack webhook path', () => {
-		const masked = mask_channel_config('slack', {
-			webhook_url: 'https://hooks.slack.com/services/secret',
-		});
-		expect(masked.webhook_url).toBe('https://hooks.slack.com/***');
-	});
-
 	it('masks email password when present', () => {
 		const masked = mask_channel_config('email', {
 			to: 'a@b.c',
@@ -85,12 +80,9 @@ describe('mask_channel_config', () => {
 
 describe('destination_schema (v2)', () => {
 
-	it('accepts slack destination', () => {
-		const result = destination_schema.safeParse({
-			type: 'slack',
-			webhook_url: 'https://hooks.slack.com/services/T/B/X',
-		});
-		expect(result.success).toBe(true);
+	it('accepts a Slack channel destination; refuses a Slack webhook (gone)', () => {
+		expect(destination_schema.safeParse({ type: 'slack_channel', channel_id: 'C1DEPLOYS', name: 'deploys' }).success).toBe(true);
+		expect(destination_schema.safeParse({ type: 'slack', webhook_url: 'https://hooks.slack.com/services/T/B/X' }).success).toBe(false);
 	});
 
 	it('accepts email destination', () => {
@@ -148,9 +140,9 @@ describe('destination_schema (v2)', () => {
 		expect(result.success).toBe(false);
 	});
 
-	it('rejects slack without webhook_url', () => {
-		const result = destination_schema.safeParse({ type: 'slack' });
-		expect(result.success).toBe(false);
+	it('rejects a Slack channel without a Slack channel id', () => {
+		expect(destination_schema.safeParse({ type: 'slack_channel' }).success).toBe(false);
+		expect(destination_schema.safeParse({ type: 'slack_channel', channel_id: '#deploys' }).success).toBe(false);
 	});
 
 	it('rejects email without address', () => {
@@ -180,7 +172,7 @@ describe('destinations_array_schema', () => {
 
 	it('accepts mixed destination types', () => {
 		const result = destinations_array_schema.safeParse([
-			{ type: 'slack', webhook_url: 'https://hooks.slack.com/T/B/X' },
+			{ type: 'slack_channel', channel_id: 'C1DEPLOYS' },
 			{ type: 'email', address: 'ops@co.com' },
 			{ type: 'channel_ref', name: 'pager' },
 		]);
@@ -198,10 +190,10 @@ describe('parse_destinations', () => {
 
 	it('validates and returns typed destinations', () => {
 		const dests = parse_destinations([
-			{ type: 'slack', webhook_url: 'https://hooks.slack.com/T/B/X' },
+			{ type: 'slack_channel', channel_id: 'C1DEPLOYS' },
 		]);
 		expect(dests).toHaveLength(1);
-		expect(dests[0].type).toBe('slack');
+		expect(dests[0].type).toBe('slack_channel');
 	});
 
 	it('throws ApiError on invalid input', () => {

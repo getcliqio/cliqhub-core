@@ -69,7 +69,7 @@ function to_rule_data(r: NotificationRule): NotificationRuleData {
 }
 
 /** Order destinations are shown and indexed in: in-app first, then email, chat, hooks and refs. */
-const DESTINATION_ORDER = ['cliqhub', 'email', 'slack', 'webhook', 'http', 'channel_ref'];
+const DESTINATION_ORDER = ['cliqhub', 'email', 'slack_dm', 'slack_channel', 'webhook', 'http', 'channel_ref'];
 
 /** Destination rows in a stable order (by type, then creation), the same for display and for `destination_index`. */
 export function sort_destination_rows<T extends { type: string; created_at?: number | string | null; id?: string }>(rows: T[]): T[] {
@@ -366,6 +366,9 @@ export class NotificationService {
 		// Channels made here have no owner, so there is no account email to send to.
 		NotificationService.assert_account_email_owner(data.destinations, null);
 		NotificationService.assert_no_members_email(data.destinations);
+		// Slack DMs are a person's own: never on a shared channel.
+		const { resolve_slack_dms } = await import('./slack/slack_dm.js');
+		await resolve_slack_dms(data.destinations, null);
 
 		if (realm_id) {
 			const realm = await realm_repo.find_by_id(realm_id);
@@ -459,6 +462,9 @@ export class NotificationService {
 			}
 			NotificationService.assert_account_email_owner(data.destinations, existing.user_id ?? null);
 			NotificationService.assert_no_members_email(data.destinations);
+			// Slack DMs: the person's own, found in that org's Slack (PLAN-cliqhub-slack-app.md step 3).
+			const { resolve_slack_dms } = await import('./slack/slack_dm.js');
+			data.destinations = await resolve_slack_dms(data.destinations, existing.user_id ?? null);
 			/** Replace all destination rows. */
 			const { ChannelDestination } = await import('../models/index.js');
 			await ChannelDestination.destroy({ where: { channel_id: data.id } });

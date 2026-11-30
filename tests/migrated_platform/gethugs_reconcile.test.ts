@@ -20,7 +20,6 @@ import { RealmService } from '../../src/services/realm.service.js';
 
 const has_postgres = await postgres_reachable();
 const uid = () => `gr${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
-const SLACK_OK = 'https://hooks.slack.com/services/T000/B000/abcd1234';
 
 describe.skipIf(!has_postgres)('the getHugs reconcile', () => {
     const orgs: string[] = [];
@@ -64,11 +63,11 @@ describe.skipIf(!has_postgres)('the getHugs reconcile', () => {
         await realm_member(ops.id, cat.id, 'member');
         const alerts = await NotificationService.create_channel({
             org_id: org.id, name: 'alerts',
-            destinations: [{ type: 'email', address: 'ops@acme.test, pager@acme.test' }, { type: 'slack', webhook_url: SLACK_OK }, { type: 'cliqhub' }],
+            destinations: [{ type: 'email', address: 'ops@acme.test, pager@acme.test' }, { type: 'slack_channel', channel_id: 'C1ALERTS' }, { type: 'cliqhub' }],
         });
         const oncall = await NotificationService.create_channel({
             realm_id: ops.id, name: 'oncall',
-            destinations: [{ type: 'channel_ref', name: 'alerts' }, { type: 'channel_ref', name: bob.username }, { type: 'slack', webhook_url: 'https://devops.slack.com' }],
+            destinations: [{ type: 'channel_ref', name: 'alerts' }, { type: 'channel_ref', name: bob.username }, { type: 'slack_channel', channel_id: 'C2DEVOPS' }],
         });
         return { org_id: org.id, owner, ann, bob, cat, default_realm: default_realm.id, ops: ops.id, alerts: alerts.id, oncall: oncall.id };
     }

@@ -58,6 +58,23 @@ export async function migrate_slack(sequelize: Sequelize): Promise<void> {
             failed_at TIMESTAMPTZ
         )
     `);
+    // Slack incoming webhooks are gone (PLAN-cliqhub-slack-app.md, decided 2026-11-29): Slack goes through the app. Each
+    // `slack` webhook destination is recorded in its org's audit trail — its channel and id, never the URL (a
+    // credential) — then deleted. Recorded against the org's owner (the audit trail needs a person), by the system. Once:
+    // afterwards none are left, and new ones are refused.
+    await sequelize.query(`
+        INSERT INTO cliq.audit_log (id, admin_id, action, target_type, target_id, details, created_at)
+        SELECT gen_random_uuid(), o.owner_id, 'channel.destination_removed', 'org', o.id::text,
+               json_build_object('by', 'system', 'channel_id', c.id, 'channel', c.name, 'destination_id', d.id, 'type', 'slack',
+                                 'reason', 'Slack incoming webhooks are gone: connect Slack in Org settings › Slack and add the Slack channel to this channel')::text,
+               now()
+        FROM cliq.channel_destinations d
+        JOIN cliq.notification_channels c ON c.id = d.channel_id
+        LEFT JOIN cliq.realms r ON r.id = c.realm_id
+        JOIN cliq.orgs o ON o.id = COALESCE(c.org_id, r.org_id)
+        WHERE d.type = 'slack' AND o.owner_id IS NOT NULL
+    `);
+    await sequelize.query(`DELETE FROM cliq.channel_destinations WHERE type = 'slack'`);
     // Install handshakes: the state's hash, bound to the person and org that started it; used once.
     await sequelize.query(`
         CREATE TABLE IF NOT EXISTS cliq.slack_install_states (
@@ -192,6 +209,8 @@ export class SlackInstallService {
             }
         }
         if (token_enc) log.info('slack_disconnected', { org_id });
+        const { forget_slack_channels } = await import('./slack.service.js');
+        forget_slack_channels(org_id);
         return SlackInstallService.get(org_id);
     }
 

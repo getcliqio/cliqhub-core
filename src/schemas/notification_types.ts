@@ -59,7 +59,7 @@ export const NotificationChannelsCreateInput = z.object({
     org_id: org_id_field.optional(),
     realm_id: z.string().min(1).optional().describe('When set, create a realm channel; omit for an org/account channel'),
     name: channel_name.describe('Unique channel name within the realm or org scope: letters, digits, - and _'),
-    destinations: z.array(destination_schema).min(1).describe('One or more delivery destinations (slack, email, webhook, cliqhub, channel_ref, …)'),
+    destinations: z.array(destination_schema).min(1).describe('One or more delivery destinations (slack_channel, email, webhook, cliqhub, channel_ref, …)'),
     enabled: z.boolean().optional().describe('When false, channel is created disabled (default enabled)'),
 }).superRefine((data, ctx) => {
     const has_realm = Boolean(data.realm_id?.trim());
@@ -180,7 +180,7 @@ export const NotificationChannelData = z.object({
 	org_id: z.string().nullable().optional().describe('Owning org for account channels'),
 	user_id: z.string().nullable().optional().describe('Owning user for personal account channels'),
 	name: z.string().describe('Unique name within the realm or org scope'),
-	destinations: z.array(destination_schema).describe('Delivery destinations — typed array where each item has a fixed `type` (slack | email | webhook | http | cliqhub | channel_ref) and type-specific required fields'),
+	destinations: z.array(destination_schema).describe('Delivery destinations — typed array where each item has a fixed `type` (slack_channel | email | webhook | http | cliqhub | channel_ref) and type-specific required fields'),
 	enabled: z.number().describe('1 = enabled, 0 = disabled'),
 	created_at: z.number().describe('Create time (unix ms)'),
 	updated_at: z.number().describe('Last update time (unix ms)'),

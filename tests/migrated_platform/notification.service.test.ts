@@ -13,8 +13,8 @@ const uid = () => `test-notif-${Date.now()}-${Math.random().toString(36).slice(2
 const user_id = hub_legacy_uuid(1);
 let shared_realm_id: string | null = null;
 
-function slack_destinations(webhook_url = 'https://hooks.slack.com/services/T/B/X') {
-	return [{ type: 'slack', webhook_url }];
+function slack_destinations(channel_id = 'C1DEPLOYS') {
+	return [{ type: 'slack_channel', channel_id }];
 }
 
 function email_destinations(to = 'ops@example.com') {
@@ -125,7 +125,7 @@ describe.skipIf(!has_postgres)('NotificationService — Channels', () => {
 			expect(ch.enabled).toBe(1);
 			const dests = get_destinations(ch);
 			expect(dests).toHaveLength(1);
-			expect(dests[0].type).toBe('slack');
+			expect(dests[0].type).toBe('slack_channel');
 		});
 
 		it('creates disabled email channel', async () => {
@@ -184,12 +184,12 @@ describe.skipIf(!has_postgres)('NotificationService — Channels', () => {
 			const ch = await create_test_channel();
 			const updated = await NotificationService.update_channel({
 				id: ch.id,
-				destinations: slack_destinations('https://hooks.slack.com/services/T/B/NEW'),
+				destinations: slack_destinations('C9NEW'),
 				enabled: false,
 			});
 			expect(updated.enabled).toBe(0);
 			const dests = get_destinations(updated);
-			expect(String(dests[0].webhook_url)).toContain('hooks.slack.com');
+			expect(String(dests[0].channel_id)).toBe('C9NEW');
 		});
 
 		it('throws 404 for missing channel', async () => {
@@ -222,7 +222,7 @@ describe.skipIf(!has_postgres)('NotificationService — Channels', () => {
 			const disabled_ch = await NotificationService.create_channel({
 				realm_id: shared_realm_id!,
 				name: uid(),
-				destinations: slack_destinations('https://hooks.slack.com/services/T/B/Y'),
+				destinations: slack_destinations('C8Y'),
 				enabled: false,
 			});
 

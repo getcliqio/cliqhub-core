@@ -75,7 +75,7 @@ describe.skipIf(!has_postgres)('Notification AuthZ', () => {
 			.send({
 				realm_id: realm.id,
 				name: uid(),
-				destinations: [{ type: 'slack', webhook_url: 'https://hooks.slack.com/services/T/B/X' }],
+				destinations: [{ type: 'slack_channel', channel_id: 'C1DEPLOYS', name: 'deploys' }],
 			});
 		expect(res.status).toBe(200);
 		expect(res.body.ok).toBe(true);
@@ -91,7 +91,7 @@ describe.skipIf(!has_postgres)('Notification AuthZ', () => {
 			.send({
 				org_id,
 				name: uid(),
-				destinations: [{ type: 'slack', webhook_url: 'https://hooks.slack.com/services/T/B/X' }],
+				destinations: [{ type: 'slack_channel', channel_id: 'C1DEPLOYS', name: 'deploys' }],
 			});
 		expect(res.status).toBe(200);
 		expect(res.body.ok).toBe(true);
@@ -106,7 +106,7 @@ describe.skipIf(!has_postgres)('Notification AuthZ', () => {
 			.set('Authorization', make_hub_bearer({ user_id: hub_legacy_uuid(1), role: 'admin' }))
 			.send({
 				name: uid(),
-				destinations: [{ type: 'slack', webhook_url: 'https://hooks.slack.com/services/T/B/X' }],
+				destinations: [{ type: 'slack_channel', channel_id: 'C1DEPLOYS', name: 'deploys' }],
 			});
 		expect(res.status).toBe(400);
 	});
