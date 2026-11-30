@@ -32,7 +32,7 @@ import { realm_members_channel_id } from '../../src/notifications/defaults.js';
 import { InAppNotification, NotificationChannel, NotificationPersonSetting, NotificationRule, Realm, RealmDispatchQueue, RealmMember, Run, Setting, User } from '../../src/models/index.js';
 import { get_sequelize } from '../../src/db/sequelize.js';
 import {
-	PERSON_SETTINGS_SEED_MIGRATION_KEY, RUN_STARTED_BY_MIGRATION_KEY, SUB_RUN_STARTED_BY_MIGRATION_KEY, migrate_person_settings_seed, migrate_run_started_by, migrate_sub_run_started_by,
+	PERSON_SETTINGS_SEED_MIGRATION_KEY, RUN_STARTED_BY_MIGRATION_KEY, SUB_RUN_STARTED_BY_MIGRATION_KEY, REPLACED_SUB_RUNS_MIGRATION_KEY, migrate_person_settings_seed, migrate_run_started_by, migrate_sub_run_started_by, migrate_replaced_sub_runs,
 } from '../../src/models/migrations/control_plane_schema_migrations.js';
 
 const has_postgres = await postgres_reachable();
@@ -222,5 +222,37 @@ describe.skipIf(!has_postgres)('the person layer; who started a run', () => {
 		await Run.update({ started_by: token_owner.id } as never, { where: { run_id: sub } });
 		await migrate_sub_run_started_by(get_sequelize()); // once
 		expect(await by(sub)).toBe(token_owner.id);
+	});
+
+	it('one-time: an earlier attempt\'s failed sub-run, replaced by a resume of its main run, becomes cancelled — once', async () => {
+		const amy = await person();
+		const realm_id = await realm_with([amy]);
+		const main = await run_by(realm_id, amy.id);
+		const old = await run_by(realm_id, amy.id, main);   // attempt 1's builder
+		const kept = await run_by(realm_id, amy.id, main);  // started by the resume
+		const other = await run_by(realm_id, amy.id);       // another main run: its failed sub-run had no resume
+		const lone = await run_by(realm_id, amy.id, other);
+		const team_of = async (id: string) => (await Run.findByPk(id, { raw: true }))!.team_id;
+		const t0 = Date.now() - 3_600_000;
+		await Run.update({ started_at: t0 } as never, { where: { run_id: [main, other] } });
+		await Run.update({ started_at: t0 + 60_000, state: 'failed', team_id: await team_of(kept) } as never, { where: { run_id: old } });
+		await Run.update({ started_at: t0 + 600_000, state: 'completed' } as never, { where: { run_id: kept } });
+		await Run.update({ started_at: t0 + 60_000, state: 'failed' } as never, { where: { run_id: lone } });
+		const note = { id: randomUUID(), event: 'run.resumed', run_id: main, realm_id, created_at: t0 + 590_000, payload_json: '{}' };
+		await InAppNotification.create(note as never);
+
+		await Setting.destroy({ where: { key: REPLACED_SUB_RUNS_MIGRATION_KEY } });
+		await migrate_replaced_sub_runs(get_sequelize());
+		const row = async (id: string) => (await Run.findByPk(id, { raw: true }))!;
+		expect((await row(old)).state).toBe('cancelled');
+		expect((await row(old)).error).toMatch(/^Replaced by a later attempt of /);
+		expect((await row(kept)).state).toBe('completed');
+		expect((await row(lone)).state).toBe('failed');
+		expect((await row(main)).state).not.toBe('cancelled');
+
+		await Run.update({ state: 'failed' } as never, { where: { run_id: old } });
+		await migrate_replaced_sub_runs(get_sequelize()); // once
+		expect((await row(old)).state).toBe('failed');
+		await InAppNotification.destroy({ where: { id: note.id } });
 	});
 });

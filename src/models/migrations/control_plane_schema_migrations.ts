@@ -1425,6 +1425,7 @@ async function backfill_per_user_channels(sq: Sequelize): Promise<void> {
     await migrate_org_run_failed_default(sq);
     await migrate_run_started_by(sq);
     await migrate_sub_run_started_by(sq);
+    await migrate_replaced_sub_runs(sq);
     await migrate_person_settings_seed(sq);
     await migrate_hugs(sq);
     await migrate_hug_widgets(sq);
@@ -2342,6 +2343,59 @@ export async function migrate_run_started_by(sq: Sequelize): Promise<void> {
         _mig_log.info('run_started_by_migrated', { runs_filled: filled.length });
     } catch (err) {
         _mig_log.error('run_started_by_migration_failed', { error: (err as Error)?.message ?? String(err) });
+    }
+}
+
+export const REPLACED_SUB_RUNS_MIGRATION_KEY = 'migrate.replaced_sub_runs_2026_11';
+
+/** The SELECT behind {@link migrate_replaced_sub_runs}: each replaced sub-run and its main run's name. */
+export const REPLACED_SUB_RUNS_SQL = `
+    SELECT DISTINCT r."run_id", COALESCE(p."run_name", p."run_id") AS main_name
+    FROM cliq."team_runs" r
+    JOIN cliq."team_runs" p ON p."run_id" = r."parent_run_id"
+    JOIN cliq."team_runs" s ON s."parent_run_id" = r."parent_run_id" AND s."run_id" <> r."run_id"
+         AND s."parent_phase" IS NOT DISTINCT FROM r."parent_phase" AND s."team_id" = r."team_id"
+         AND s."started_at" > r."started_at"
+    JOIN cliq."in_app_notifications" n ON n."run_id" = p."run_id" AND n."event" = 'run.resumed'
+         AND n."created_at" > r."started_at" AND n."created_at" <= s."started_at" + 60000
+    WHERE r."state" IN ('failed', 'crashed')`;
+
+/**
+ * One time (30 Nov 2026, PLAN-resume-in-place): before cliq 1.16.4, resuming a main run started a new sub-run
+ * for a step and left the earlier one behind as failed — red rows in Runs, counted in "Failed · 7d" and the Runs
+ * badge. A failed/crashed sub-run whose main run was resumed after it started, with a later sub-run of the same
+ * team for the same step started by that resume, becomes cancelled: "Replaced by a later attempt of <main run>".
+ * Main runs and the sub-run that replaced it are untouched. From 1.16.4 a resume continues the same sub-run, so
+ * no new such rows appear. Prod before: 10 rows (measureone-parsers). Runs once.
+ */
+export async function migrate_replaced_sub_runs(sq: Sequelize): Promise<void> {
+    try {
+        const [tables] = await sq.query(
+            `SELECT to_regclass('cliq.settings') AS s, to_regclass('cliq.team_runs') AS r, to_regclass('cliq.in_app_notifications') AS n`,
+            { type: QueryTypes.SELECT },
+        ) as Array<{ s: string | null; r: string | null; n: string | null }>;
+        if (!tables?.s || !tables?.r || !tables?.n) {
+            _mig_log.info('replaced_sub_runs_deferred', { reason: 'tables not created yet' });
+            return;
+        }
+        const done = await sq.query(`SELECT 1 FROM cliq."settings" WHERE "key" = :key`,
+            { replacements: { key: REPLACED_SUB_RUNS_MIGRATION_KEY }, type: QueryTypes.SELECT });
+        if (done.length > 0) return;
+
+        const changed = await sq.query(
+            `UPDATE cliq."team_runs" r SET "state" = 'cancelled', "error" = 'Replaced by a later attempt of ' || picked.main_name
+             FROM (${REPLACED_SUB_RUNS_SQL}) picked
+             WHERE r."run_id" = picked."run_id"
+             RETURNING r."run_id"`,
+            { type: QueryTypes.SELECT },
+        );
+        await sq.query(
+            `INSERT INTO cliq."settings" ("key", "value", "updated_at") VALUES (:key, :value, NOW()) ON CONFLICT ("key") DO NOTHING`,
+            { replacements: { key: REPLACED_SUB_RUNS_MIGRATION_KEY, value: new Date().toISOString() } },
+        );
+        _mig_log.info('replaced_sub_runs_migrated', { runs_cancelled: changed.length });
+    } catch (err) {
+        _mig_log.error('replaced_sub_runs_migration_failed', { error: (err as Error)?.message ?? String(err) });
     }
 }
 
