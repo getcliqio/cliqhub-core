@@ -102,6 +102,16 @@ describe.skipIf(!has_postgres)('teams, agents and channels access (Core API 5)',
             expect((await post('/v1/notification_channels/update', s.token.adam, { id: s.channel_acme, name: `acme-${s.stamp}` })).status).toBe(200);
         });
 
+        it('your own settings: a Hug event can’t be switched (Hug updates always reach the people asked); others can', async () => {
+            const { ensure_personal_channel } = await import('../../src/services/per_user_channel.service.js');
+            const mine = await ensure_personal_channel(s.user.mia, `mia-${s.stamp}`);
+            const hug = await post('/v1/notification_channels/update', s.token.mia, { id: mine, person_settings: [{ scope: 'all', event: 'hug.asked', state: 'off' }] });
+            expect(hug.status).toBe(400);
+            expect(hug.body).toMatchObject({ ok: false, code: 'invalid_params' });
+            expect((await post('/v1/notification_channels/update', s.token.mia, { id: mine, person_settings: [{ scope: 'all', event: 'hug.*', state: 'off' }] })).status).toBe(400);
+            expect((await post('/v1/notification_channels/update', s.token.mia, { id: mine, person_settings: [{ scope: 'all', event: 'run.failed', state: 'off' }] })).status).toBe(200);
+        });
+
         it('the inbox is for signed-in users, not daemon tokens', async () => {
             expect((await post('/v1/notifications/get', s.token.mia, { org_id: s.acme })).status).toBe(200);
             expect((await post('/v1/notifications/get', s.token.dA, { org_id: s.acme })).status).toBe(403);

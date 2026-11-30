@@ -20,6 +20,14 @@ const log = get_logger('svc.person_settings');
 export type PersonScope = 'my_runs' | 'all';
 export type PersonState = 'on' | 'off';
 
+/**
+ * A Hug's events (`hug.asked`, `hug.*`): they always reach the people a Hug asks (PLAN-gethugs-partner-notifications.md
+ * §S) — no one's own on / off applies to them, and none can be set.
+ */
+export function is_hug_event(event: string): boolean {
+    return event === 'hug' || event.startsWith('hug.');
+}
+
 /** "Runs I start", switched on when a person's settings are seeded: the events that mean a run is in trouble. */
 export const MY_RUNS_SEEDED_ON: readonly string[] = [
     'run.failed', 'run.crashed', 'phase.failed', 'phase.timed_out', 'phase.idle', 'phase.escalated',
@@ -78,7 +86,8 @@ export class PersonSettingsService {
 
     /** Of `user_ids`, who switched `event` off for themselves (exact event, its family `run.*`, or `*`). */
     static async off_for(user_ids: string[], event: string): Promise<Set<string>> {
-        if (user_ids.length === 0) return new Set();
+        // A Hug's updates always reach its audience — not even `*` off stops them.
+        if (user_ids.length === 0 || is_hug_event(event)) return new Set();
         const M = await model();
         const rows = await M.findAll({
             where: { user_id: { [Op.in]: user_ids }, scope: 'all', state: 'off', event: { [Op.in]: NotificationService.build_matching_selectors(event) } },

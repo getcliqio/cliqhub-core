@@ -290,10 +290,13 @@ describe.skipIf(!has_postgres)('asking through getHugs', () => {
             expect((await items(o.bob.id, other.hug_id)).map((i) => i.event)).toEqual(['hug.asked', 'hug.cancelled']);
         });
 
-        it('someone who switched an event off doesn’t get it', async () => {
+        it('a Hug’s updates reach the people it asks even if they had switched one — or everything — off (PLAN §S)', async () => {
             await PersonSettingsService.set(o.bob.id, 'all', 'hug.asked', 'off');
+            await PersonSettingsService.set(o.bob.id, 'all', '*', 'off');
             const { hug_id } = await open({ channels: ['reviewers'] });
-            expect(await items(o.bob.id, hug_id)).toEqual([]);
+            expect((await items(o.bob.id, hug_id)).map((i) => i.event)).toEqual(['hug.asked']);
+            await PersonSettingsService.set(o.bob.id, 'all', 'hug.asked', null);
+            await PersonSettingsService.set(o.bob.id, 'all', '*', null);
         });
     });
 

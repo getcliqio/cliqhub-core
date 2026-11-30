@@ -1433,6 +1433,37 @@ async function backfill_per_user_channels(sq: Sequelize): Promise<void> {
     await migrate_realm_team_delivery(sq);
     await migrate_email_to_only(sq);
     await migrate_personal_destinations_per_org(sq);
+    await migrate_hug_person_settings(sq);
+}
+
+/**
+ * PLAN-gethugs-partner-notifications.md §S, once: a Hug's updates always reach the people it asks, so a person's own
+ * on / off for a Hug event (`hug.asked`, `hug.*`) no longer applies. Each one is removed — so no one keeps a mute they
+ * can't see — and recorded in that person's audit trail (by the system). Safe to repeat.
+ */
+export async function migrate_hug_person_settings(sq: Sequelize): Promise<void> {
+    if (sq.getDialect() !== 'postgres') return;
+    try {
+        await sq.transaction(async (t) => {
+            const [removed] = await sq.query(
+                `DELETE FROM cliq."notification_person_settings" WHERE "event" = 'hug' OR "event" LIKE 'hug.%' RETURNING "user_id", "scope", "event", "state"`,
+                { transaction: t },
+            ) as [Array<{ user_id: string; scope: string; event: string; state: string }>, unknown];
+            if (!removed.length) return;
+            await sq.query(
+                `INSERT INTO cliq."audit_log" ("id", "admin_id", "action", "target_type", "target_id", "details", "created_at")
+                 SELECT gen_random_uuid(), r.user_id::uuid, 'notification.person_setting_removed', 'user', r.user_id,
+                        json_build_object('by', 'system', 'scope', r.scope, 'event', r.event, 'state', r.state,
+                                          'reason', 'Hug updates always reach the people a Hug asks')::text,
+                        now()
+                 FROM json_to_recordset(:rows) AS r(user_id text, scope text, event text, state text)`,
+                { transaction: t, replacements: { rows: JSON.stringify(removed) } },
+            );
+            _mig_log.info('hug_person_settings_removed', { settings: removed.length, people: new Set(removed.map((r) => r.user_id)).size });
+        });
+    } catch (err) {
+        _mig_log.error('hug_person_settings_migration_failed', { error: (err as Error)?.message ?? String(err) });
+    }
 }
 
 /**

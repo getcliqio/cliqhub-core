@@ -12,6 +12,7 @@
 
 import { hug_warnings_for_edit, with_hug_fields } from '../services/huggable.js';
 import { ApiError } from '../lib/api_error.js';
+import { is_hug_event } from '../services/person_settings.service.js';
 import { BaseController } from './base_controller.js';
 import { get_logger } from '../lib/log.js';
 import { NotificationService } from '../services/notification.service.js';
@@ -149,6 +150,10 @@ export class NotificationsController extends BaseController {
             // Your own choices, on your own channel only.
             if (!existing.user_id || String(existing.user_id) !== user_id) {
                 throw ApiError.forbidden('Notification settings are set on your own channel');
+            }
+            // A Hug's updates always reach the people it asks (PLAN-gethugs-partner-notifications.md §S): not a choice.
+            if (person_settings.some((s) => is_hug_event(s.event))) {
+                throw ApiError.bad_request('Hug updates always reach the people a Hug asks — choose how they reach you in How to reach me', 'invalid_params');
             }
             const { PersonSettingsService } = await import('../services/person_settings.service.js');
             for (const s of person_settings) await PersonSettingsService.set(user_id, s.scope, s.event, s.state);

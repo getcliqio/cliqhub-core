@@ -32,7 +32,7 @@ import { realm_members_channel_id } from '../../src/notifications/defaults.js';
 import { InAppNotification, NotificationChannel, NotificationPersonSetting, NotificationRule, Realm, RealmDispatchQueue, RealmMember, Run, Setting, User } from '../../src/models/index.js';
 import { get_sequelize } from '../../src/db/sequelize.js';
 import {
-	PERSON_SETTINGS_SEED_MIGRATION_KEY, RUN_STARTED_BY_MIGRATION_KEY, migrate_person_settings_seed, migrate_run_started_by,
+	PERSON_SETTINGS_SEED_MIGRATION_KEY, RUN_STARTED_BY_MIGRATION_KEY, migrate_hug_person_settings, migrate_person_settings_seed, migrate_run_started_by,
 } from '../../src/models/migrations/control_plane_schema_migrations.js';
 
 const has_postgres = await postgres_reachable();
@@ -199,5 +199,19 @@ describe.skipIf(!has_postgres)('the person layer; who started a run', () => {
 		await migrate_person_settings_seed(get_sequelize()); // once
 		expect(await NotificationPersonSetting.count({ where: { user_id: amy.id } })).toBe(MY_RUNS_SEEDED_ON.length);
 		await RealmDispatchQueue.destroy({ where: { run_id } as never });
+	});
+
+	it('one-time (PLAN-gethugs-partner-notifications §S): a person’s own Hug settings are removed and recorded; the rest stay; safe to repeat', async () => {
+		const amy = await person();
+		const now = Date.now();
+		for (const [scope, event, state] of [['all', 'hug.asked', 'off'], ['all', 'hug.*', 'off'], ['all', 'run.failed', 'off']] as const) {
+			await NotificationPersonSetting.create({ id: randomUUID(), user_id: amy.id, scope, event, state, created_at: now, updated_at: now } as never);
+		}
+		await migrate_hug_person_settings(get_sequelize());
+		await migrate_hug_person_settings(get_sequelize());
+		expect((await NotificationPersonSetting.findAll({ where: { user_id: amy.id, scope: 'all' }, raw: true })).map((r) => r.event)).toEqual(['run.failed']);
+		const audit = await get_sequelize().query('SELECT action, details FROM cliq.audit_log WHERE target_id = :id', { replacements: { id: amy.id }, type: 'SELECT' as never }) as Array<{ action: string; details: string }>;
+		expect(audit.map((a) => [a.action, JSON.parse(a.details).event]).sort()).toEqual([['notification.person_setting_removed', 'hug.*'], ['notification.person_setting_removed', 'hug.asked']]);
+		await get_sequelize().query('DELETE FROM cliq.audit_log WHERE target_id = :id', { replacements: { id: amy.id } });
 	});
 });
