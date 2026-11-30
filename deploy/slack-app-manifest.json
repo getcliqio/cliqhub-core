@@ -1,0 +1,39 @@
+{
+  "_metadata": {
+    "major_version": 1,
+    "minor_version": 1
+  },
+  "display_information": {
+    "name": "CliqHub",
+    "description": "CliqHub in your Slack: runs, teams and Hugs, posted to your channels and sent to you.",
+    "long_description": "CliqHub posts its notifications in the Slack channels your org picks, and sends each person who turns it on their own DMs: runs that fail or finish, team events, and Hugs — when an AI team needs someone to decide. Every message links back to CliqHub, where people answer; a Hug's messages are edited as it's answered and ends. CliqHub never reads your messages, history or files, and never acts as anyone.",
+    "background_color": "#1b1d22"
+  },
+  "features": {
+    "bot_user": {
+      "display_name": "CliqHub",
+      "always_online": false
+    }
+  },
+  "oauth_config": {
+    "redirect_urls": [
+      "https://YOUR-CLIQHUB-ADDRESS/slack/callback"
+    ],
+    "scopes": {
+      "bot": [
+        "chat:write",
+        "chat:write.public",
+        "im:write",
+        "channels:read",
+        "groups:read",
+        "users:read",
+        "users:read.email"
+      ]
+    }
+  },
+  "settings": {
+    "org_deploy_enabled": false,
+    "socket_mode_enabled": false,
+    "token_rotation_enabled": false
+  }
+}
