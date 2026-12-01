@@ -255,7 +255,8 @@ export async function gethugs_create(input: GethugsCreateInput, partner: Gethugs
     }
     const channels = audience.send;
     const run = await Run.findOne({ where: { run_id: input.run_id }, attributes: ['team_label', 'run_name'], raw: true }) as { team_label: string | null; run_name: string | null } | null;
-    const requester = `${run?.team_label ?? 'cliq'} · run ${input.run_id.slice(0, 8)}`;
+    // Who asks, as getHugs shows it: the team and the run's name (its id only when it has none).
+    const requester = `${run?.team_label ?? 'cliq'} · ${run?.run_name ?? `run ${input.run_id.slice(0, 8)}`}`;
     const id = input.hug_id ?? randomUUID();
 
     const client: HugsClient = partner.in_workspace(g_org, workspace, requester);

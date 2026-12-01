@@ -94,7 +94,8 @@ function words(type: HugEventType, title: string, extra: { asked_by?: string; an
 /** Raises one CliqHub `hug.*` event for a Hug of Core's. */
 async function raise(hug: Hug, type: HugEventType, extra: { asked_by?: string; answered_by?: string; outcome?: string | null; reason?: string | null; unanswered_user_ids?: string[] } = {}): Promise<void> {
     const run = await Run.findOne({ where: { run_id: hug.run_id }, attributes: ['team_label', 'run_name'], raw: true }) as { team_label: string | null; run_name: string | null } | null;
-    const asked_by = extra.asked_by ?? `${run?.team_label ?? 'cliq'} · run ${hug.run_id.slice(0, 8)}`;
+    // Who asks: the team and the run's name (its slug; the run's id only when it has none).
+    const asked_by = extra.asked_by ?? `${run?.team_label ?? 'cliq'} · ${run?.run_name ?? `run ${hug.run_id.slice(0, 8)}`}`;
     const w = words(type, hug.title, { ...extra, asked_by });
     const { EventSubmitService } = await import('./events_service.js');
     await EventSubmitService.submit({
