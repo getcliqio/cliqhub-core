@@ -908,9 +908,10 @@ describe.skipIf(!has_postgres)('asking through getHugs', () => {
             return url.split('#')[1]!;
         };
 
-        it('a Hug: a statement for the person, landing on its getHugs page — exactly getHugs’ claims, 60 s, once', async () => {
+        it('a Hug: a statement for the person, landing on its getHugs page (with its workspace) — exactly getHugs’ claims, 60 s, once', async () => {
             const { hug_id } = await open();
-            const g_id = (await Hug.findByPk(hug_id, { raw: true }))!.gethugs_id!;
+            const row = (await Hug.findByPk(hug_id, { raw: true }))!;
+            const g_id = `${row.gethugs_id!}?workspace_id=${row.gethugs_workspace_id!}`; // with its workspace, so a closed Hug opens too
             const { url } = await gethugs_sign_in_link({ user_id: o.bob.id, hug_id });
             const jws = statement_of(url);
             expect(decodeProtectedHeader(jws)).toEqual({ alg: 'EdDSA', kid });

@@ -84,10 +84,12 @@ export async function gethugs_sign_in_link(input: { user_id: string; hug_id?: st
     let org_id: string;
     let next = '/hugs';
     if (input.hug_id) {
-        const hug = await Hug.findByPk(input.hug_id, { attributes: ['id', 'org_id', 'realm_id', 'gethugs_id'], raw: true });
+        const hug = await Hug.findByPk(input.hug_id, { attributes: ['id', 'org_id', 'realm_id', 'gethugs_id', 'gethugs_workspace_id'], raw: true });
         if (!hug || !(await visible_realm_ids(input.user_id, { perm: 'runs.view' })).includes(hug.realm_id)) throw ApiError.not_found('Hug not found');
         org_id = hug.org_id;
-        next = `/hugs/${hug.gethugs_id}`;
+        // With its workspace: getHugs finds an open Hug's from the person's waiting list, but not a closed one's (CliqHub,
+        // not getHugs, notified them, so getHugs has no notice to find it by).
+        next = `/hugs/${hug.gethugs_id}${hug.gethugs_workspace_id ? `?workspace_id=${encodeURIComponent(hug.gethugs_workspace_id)}` : ''}`;
     } else {
         org_id = input.org_id!;
         const [member] = await get_sequelize().query<{ user_id: string }>(
