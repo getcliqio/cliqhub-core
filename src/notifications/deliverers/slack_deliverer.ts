@@ -80,16 +80,20 @@ const MAX_LINE = 70;
 
 /**
  * An event as a Slack message, kept tight: the title (bold) and its team, then its line, with the button back to CliqHub
- * beside them; and — only when it adds something — where it happened (run · phase, leaving out what's already said).
+ * beside them, with the org / realm on the first line; and a small line with the run and phase when not already said.
  */
 export function slack_message(p: NotificationPayload): SlackMessage {
 	const title = (typeof p.title === 'string' && p.title.trim()) || String(p.event ?? 'CliqHub');
 	const full = typeof p.message === 'string' ? p.message.trim() : '';
 	const is_hug = String(p.event ?? '').startsWith('hug.');
 	const line = !is_hug && full.length > MAX_LINE ? `${full.slice(0, MAX_LINE - 1).trimEnd()}…` : full;
-	// The team goes on the first line, after the title (a run's event names its run there already).
+	// The first line: the title, then the team and which org / realm it's about (one Slack workspace can serve several
+	// orgs); a run's event names its run in the title already.
 	const team = typeof p.team_slug === 'string' && p.team_slug.trim() && !title.includes(p.team_slug.trim()) ? p.team_slug.trim() : null;
-	const head = `*${esc(title)}*${team ? ` · ${esc(team)}` : ''}`;
+	const place = typeof p.org_slug === 'string' && p.org_slug ? `${p.org_slug}${typeof p.realm_slug === 'string' && p.realm_slug ? `/${p.realm_slug}` : ''}` : null;
+	// An em space sets the org/realm a little apart (Slack collapses ordinary spaces; one line can't mix text sizes).
+	const head = `*${esc(title)}${team ? ` · ${esc(team)}` : ''}*${place ? `\u2003(${esc(place)})` : ''}`;
+	// Under it, only what isn't already said: the run and phase.
 	const where = [p.run_name, p.phase_name]
 		.filter((x): x is string => typeof x === 'string' && x.trim() !== '' && !title.includes(x.trim()) && !line.includes(x.trim()));
 	const app = public_app_url();

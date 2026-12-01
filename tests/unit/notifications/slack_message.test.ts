@@ -20,11 +20,15 @@ describe('slack_message', () => {
 		expect(blocks[0]!.accessory).toMatchObject({ type: 'button', text: { text: 'Open the run' }, url });
 	});
 
-	it('the team on the first line; where it happened only when it adds something', () => {
-		const m = slack_message({ event: 'run.failed', title: 'Run failed · quiet-heron', message: 'boom', team_slug: '@acme/kyc', run_name: 'quiet-heron', phase_name: 'review' });
-		expect((m.blocks as Block[])[0]!.text!.text).toBe('*Run failed · quiet-heron* · @acme/kyc\nboom');
+	it('the team and the org / realm on the first line; under it only what isn\'t already said', () => {
+		const m = slack_message({ event: 'run.failed', title: 'Run failed · quiet-heron', message: 'boom', team_slug: '@acme/kyc', run_name: 'quiet-heron', phase_name: 'review', org_slug: 'measureone', realm_slug: 'prod' });
+		expect((m.blocks as Block[])[0]!.text!.text).toBe('*Run failed · quiet-heron · @acme/kyc*\u2003(measureone/prod)\nboom');
 		const context = (m.blocks as Block[]).find((b) => b.type === 'context')!;
 		expect(context.elements![0]!.text).toBe('review');
+		// An org-wide event: just the org, on the first line; nothing under it.
+		const org = slack_message({ event: 'invite.accepted', title: 'Invite accepted', org_slug: 'measureone' });
+		expect((org.blocks as Block[])[0]!.text!.text).toBe('*Invite accepted*\u2003(measureone)');
+		expect((org.blocks as Block[]).some((b) => b.type === 'context')).toBe(false);
 	});
 
 	it('a long line is cut to about one line under the title, with the full text a click away; a Hug\'s question is kept whole', () => {
