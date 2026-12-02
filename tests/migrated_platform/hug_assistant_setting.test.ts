@@ -1,11 +1,12 @@
 /**
  * The org's Hug Assistant setting (PLAN-cliq-hug-assistant.md, step 2): on/off, provider, model and the assistant's own
- * key, kept as org agent settings of `hug-assistant`; the key never comes back; changes are audited (fields, never the
+ * key, kept in its own table (not an agent's settings) and sent to daemons as the top-level `hug_assistant.api_key`;
+ * the earlier agent-settings rows move there; the key never comes back; changes are audited (fields, never the
  * key); OpenAI and Gemini need a model; another provider drops the old model and key; offered only on, with a key; the
  * org sync turns it on in getHugs (and back off), a new org included.
  */
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { close_test_control_plane_store, open_test_control_plane_store, postgres_reachable } from './helpers/control_plane_store.js';
 import { FakeGethugs } from '../helpers/fake_gethugs.js';
@@ -14,7 +15,8 @@ import { Org, OrgAgentSetting, User } from '../../src/models/index.js';
 import { seed_default_roles_for_org } from '../../src/models/migrations/migrate_org_roles.js';
 import { GethugsPartner } from '../../src/services/gethugs.service.js';
 import { gethugs_reconcile } from '../../src/services/gethugs_reconcile.js';
-import { get_hug_assistant, hug_assistant_offered, update_hug_assistant } from '../../src/services/hug_assistant_setting.js';
+import { DispatchService } from '../../src/services/dispatch.service.js';
+import { get_hug_assistant, hug_assistant_offered, migrate_hug_assistant_setting, update_hug_assistant } from '../../src/services/hug_assistant_setting.js';
 import { RealmService } from '../../src/services/realm.service.js';
 
 const has_postgres = await postgres_reachable();
@@ -59,8 +61,9 @@ describe.skipIf(!has_postgres)('the Hug Assistant setting', () => {
         expect(JSON.stringify(set)).not.toContain('secret');
         expect(await hug_assistant_offered(org_id)).toBe(true);
 
-        const rows = await OrgAgentSetting.findAll({ where: { org_id, agent_name: 'hug-assistant' }, raw: true }) as unknown as Array<{ setting_key: string; value: string }>;
-        expect(Object.fromEntries(rows.map((r) => [r.setting_key, r.value]))).toEqual({ enabled: 'true', api_key: 'sk-ant-secret-1' });
+        const [row] = await get_sequelize().query<Record<string, unknown>>('SELECT enabled, provider, model, api_key FROM cliq.org_hug_assistant WHERE org_id = :org_id', { replacements: { org_id }, type: 'SELECT' as never });
+        expect(row).toEqual({ enabled: true, provider: null, model: null, api_key: 'sk-ant-secret-1' });
+        expect(await OrgAgentSetting.count({ where: { org_id } })).toBe(0); // not an agent's settings
         const audit = await get_sequelize().query<{ details: string }>(`SELECT details FROM cliq.audit_log WHERE target_id = :org_id AND action = 'org.hug_assistant_updated' ORDER BY created_at`, { replacements: { org_id }, type: 'SELECT' as never });
         expect(audit.map((a) => JSON.parse(a.details).fields)).toEqual([['enabled'], ['api_key_set']]);
         expect(JSON.stringify(audit)).not.toContain('secret');
@@ -68,6 +71,30 @@ describe.skipIf(!has_postgres)('the Hug Assistant setting', () => {
         await update_hug_assistant(org_id, { api_key: null }, owner);
         expect((await get_hug_assistant(org_id)).key_set).toBe(false);
         expect(await hug_assistant_offered(org_id)).toBe(false);
+    });
+
+    it('the key goes to the daemons as the top-level hug_assistant.api_key — only when it changes; removing it sends null', async () => {
+        const org_id = await an_org();
+        const push = vi.spyOn(DispatchService, 'push_daemon_setting_to_org').mockResolvedValue();
+        await update_hug_assistant(org_id, { enabled: true }, owner);
+        expect(push).not.toHaveBeenCalled();
+        await update_hug_assistant(org_id, { api_key: 'sk-ant-2' }, owner);
+        expect(push).toHaveBeenLastCalledWith(org_id, 'hug_assistant.api_key', 'sk-ant-2');
+        await update_hug_assistant(org_id, { api_key: null }, owner);
+        expect(push).toHaveBeenLastCalledWith(org_id, 'hug_assistant.api_key', null);
+        push.mockRestore();
+    });
+
+    it('the earlier agent-settings rows move to the table and are removed', async () => {
+        const org_id = await an_org();
+        for (const [setting_key, value] of [['enabled', 'true'], ['provider', 'openai'], ['model', 'gpt-x'], ['api_key', 'sk-old']]) {
+            await OrgAgentSetting.create({ org_id, agent_name: 'hug-assistant', setting_key, value, updated_at: new Date() } as never);
+        }
+        await migrate_hug_assistant_setting(get_sequelize());
+        expect(await get_hug_assistant(org_id)).toEqual({ enabled: true, provider: 'openai', model: 'gpt-x', key_set: true });
+        expect(await OrgAgentSetting.count({ where: { org_id, agent_name: 'hug-assistant' } })).toBe(0);
+        await migrate_hug_assistant_setting(get_sequelize()); // again: nothing changes
+        expect(await get_hug_assistant(org_id)).toEqual({ enabled: true, provider: 'openai', model: 'gpt-x', key_set: true });
     });
 
     it('OpenAI and Gemini need a model; another provider drops the old model and key', async () => {

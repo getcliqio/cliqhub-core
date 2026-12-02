@@ -2,23 +2,24 @@
  * The org's Hug Assistant setting (PLAN-cliq-hug-assistant.md, decisions 1–3): on or off, the model provider and model,
  * and the assistant's own API key — separate from the agents' keys.
  *
- * Kept in the org agent-settings store under its own name (`hug-assistant`), so it's stored, hidden and delivered to the
- * daemons the way agent keys are (a change is pushed to every realm's daemons). The key is write-only: reads say only
- * whether one is set. On/off also goes to getHugs (the org sync passes it as `assistant_enabled`).
+ * Its own org setting — the assistant isn't an agent: one row per org in `cliq.org_hug_assistant`, apart from the org
+ * row so the key never rides along with an org. The key is write-only: reads say only whether one is set. The key goes
+ * to the org's daemons as the top-level daemon setting `hug_assistant.api_key` (when it changes, and when a daemon
+ * registers); provider and model go with each message. On/off also goes to getHugs (the org sync passes it as
+ * `assistant_enabled`).
  */
-import type { Transaction } from 'sequelize';
+import { QueryTypes, type Sequelize, type Transaction } from 'sequelize';
 
 import { get_sequelize } from '../db/sequelize.js';
 import { ApiError } from '../errors/api_error.js';
 import { get_logger } from '../lib/log.js';
-import { OrgAgentSetting } from '../models/index.js';
 import { AuditRepository } from '../repositories/audit_repository.js';
 import { gethugs_mark } from './gethugs_sync.js';
 
 const log = get_logger('svc.hug_assistant');
 
-/** The settings' name in the org agent-settings store (and on the daemons). */
-export const HUG_ASSISTANT = 'hug-assistant';
+/** The daemon setting carrying the key (top level, not an agent's). */
+export const HUG_ASSISTANT_KEY_SETTING = 'hug_assistant.api_key';
 export const HUG_ASSISTANT_PROVIDERS = ['anthropic', 'openai', 'gemini'] as const;
 export type HugAssistantProvider = (typeof HUG_ASSISTANT_PROVIDERS)[number];
 /** Claude's model when none is named (OpenAI and Gemini need one). */
@@ -40,9 +41,17 @@ export interface HugAssistantChange {
     api_key?: string | null;
 }
 
+/** The org's stored fields (absent when unset); `enabled` as 'true' / 'false'. */
 async function values(org_id: string, transaction?: Transaction): Promise<Record<string, string>> {
-    const rows = (await OrgAgentSetting.findAll({ where: { org_id, agent_name: HUG_ASSISTANT }, raw: true, ...(transaction ? { transaction } : {}) })) as unknown as Array<{ setting_key: string; value: string }>;
-    return Object.fromEntries(rows.filter((r) => r.value?.trim()).map((r) => [r.setting_key, r.value]));
+    const [row] = await get_sequelize().query<{ enabled: boolean | null; provider: string | null; model: string | null; api_key: string | null }>(
+        'SELECT enabled, provider, model, api_key FROM cliq.org_hug_assistant WHERE org_id = :org_id',
+        { replacements: { org_id }, type: QueryTypes.SELECT, ...(transaction ? { transaction } : {}) },
+    );
+    const out: Record<string, string> = {};
+    if (!row) return out;
+    if (row.enabled !== null) out.enabled = row.enabled ? 'true' : 'false';
+    for (const k of ['provider', 'model', 'api_key'] as const) if (row[k]?.trim()) out[k] = row[k]!;
+    return out;
 }
 
 function to_setting(v: Record<string, string>): HugAssistantSetting {
@@ -98,23 +107,73 @@ export async function update_hug_assistant(org_id: string, change: HugAssistantC
     if (!changed.length) return to_setting(next);
 
     await get_sequelize().transaction(async (transaction) => {
-        for (const key of changed) {
-            if (next[key] === undefined) await OrgAgentSetting.destroy({ where: { org_id, agent_name: HUG_ASSISTANT, setting_key: key }, transaction });
-            else await OrgAgentSetting.upsert({ org_id, agent_name: HUG_ASSISTANT, setting_key: key, value: next[key], updated_by: actor_id, updated_at: new Date() } as never, { transaction });
-        }
+        await get_sequelize().query(
+            `INSERT INTO cliq.org_hug_assistant (org_id, enabled, provider, model, api_key, updated_by, updated_at)
+             VALUES (:org_id, :enabled, :provider, :model, :api_key, :actor_id, now())
+             ON CONFLICT (org_id) DO UPDATE SET enabled = EXCLUDED.enabled, provider = EXCLUDED.provider, model = EXCLUDED.model,
+                 api_key = EXCLUDED.api_key, updated_by = EXCLUDED.updated_by, updated_at = now()`,
+            { replacements: { org_id, enabled: next.enabled === 'true', provider: next.provider ?? null, model: next.model ?? null, api_key: next.api_key ?? null, actor_id }, transaction },
+        );
         // Which fields changed — never the key.
         const fields = changed.map((k) => (k === 'api_key' ? (next.api_key ? 'api_key_set' : 'api_key_removed') : k));
         await new AuditRepository().create(actor_id, 'org.hug_assistant_updated', 'org', org_id, { fields }, transaction);
     });
     log.info('hug_assistant_updated', { org_id, fields: changed.map((k) => (k === 'api_key' ? 'api_key' : k)) });
 
-    // The daemons get it for their next message; a failed push never fails the save.
-    try {
-        const { RealmTeamListService } = await import('./realm_team_list.service.js');
-        await RealmTeamListService.push_settings_change({ org_id, agent_name: HUG_ASSISTANT, keys: changed });
-    } catch (err) {
-        log.warn('hug_assistant_push_failed', { org_id, error: err instanceof Error ? err.message : String(err) });
+    // The org's daemons get the key for their next message (provider and model go with each one); a failed push never
+    // fails the save — a daemon also gets it when it registers.
+    if (changed.includes('api_key')) {
+        try {
+            const { DispatchService } = await import('./dispatch.service.js');
+            await DispatchService.push_daemon_setting_to_org(org_id, HUG_ASSISTANT_KEY_SETTING, next.api_key ?? null);
+        } catch (err) {
+            log.warn('hug_assistant_push_failed', { org_id, error: err instanceof Error ? err.message : String(err) });
+        }
     }
     if (changed.includes('enabled')) await gethugs_mark(org_id);
     return to_setting(next);
+}
+
+/** Sends one daemon its org's key (when it registers), so a daemon that was offline catches up. */
+export async function push_hug_assistant_key_to_daemon(realm_id: string, daemon_id: string): Promise<void> {
+    const [row] = await get_sequelize().query<{ api_key: string | null }>(
+        'SELECT a.api_key FROM cliq.org_hug_assistant a JOIN cliq.realms r ON r.org_id = a.org_id WHERE r.id = :realm_id',
+        { replacements: { realm_id }, type: QueryTypes.SELECT },
+    );
+    if (!row?.api_key) return;
+    const { command_outbox_enqueue } = await import('./command_outbox.service.js');
+    await command_outbox_enqueue(daemon_id, '/v1/settings/set', { workspace_dir: null, key: HUG_ASSISTANT_KEY_SETTING, value: row.api_key });
+}
+
+/**
+ * The table (run by `migrate_hub_schema`; safe to run again). The setting was first kept as org agent settings of
+ * `hug-assistant`: those rows move here and are removed.
+ */
+export async function migrate_hug_assistant_setting(sequelize: Sequelize): Promise<void> {
+    await sequelize.query(`
+        CREATE TABLE IF NOT EXISTS cliq.org_hug_assistant (
+            org_id UUID PRIMARY KEY REFERENCES cliq.orgs(id) ON DELETE CASCADE,
+            enabled BOOLEAN NOT NULL DEFAULT FALSE,
+            provider TEXT,
+            model TEXT,
+            api_key TEXT,
+            updated_by TEXT,
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+        )
+    `);
+    await sequelize.query(`
+        INSERT INTO cliq.org_hug_assistant (org_id, enabled, provider, model, api_key, updated_at)
+        SELECT s.org_id::uuid,
+               COALESCE(MAX(s.value) FILTER (WHERE s.setting_key = 'enabled'), 'false') = 'true',
+               MAX(s.value) FILTER (WHERE s.setting_key = 'provider'),
+               MAX(s.value) FILTER (WHERE s.setting_key = 'model'),
+               MAX(s.value) FILTER (WHERE s.setting_key = 'api_key'),
+               now()
+        FROM cliq.org_agent_settings s
+        JOIN cliq.orgs o ON o.id = s.org_id::uuid
+        WHERE s.agent_name = 'hug-assistant'
+        GROUP BY s.org_id
+        ON CONFLICT (org_id) DO NOTHING
+    `);
+    await sequelize.query(`DELETE FROM cliq.org_agent_settings WHERE agent_name = 'hug-assistant'`);
 }

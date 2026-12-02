@@ -160,6 +160,9 @@ export class RealmTeamListService {
                 });
             }
         }
+        // The org's HUG Assistant key: a top-level daemon setting, not an agent's (PLAN-cliq-hug-assistant.md).
+        const { push_hug_assistant_key_to_daemon } = await import('./hug_assistant_setting.js');
+        await push_hug_assistant_key_to_daemon(realm_id, daemon_id);
     }
 
     // ─── Reads: every reader of a realm's teams goes through these ────────────

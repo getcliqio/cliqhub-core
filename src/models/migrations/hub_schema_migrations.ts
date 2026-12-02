@@ -10,6 +10,7 @@ import { migrate_remaining_integer_pks_to_uuid } from './migrate_remaining_int_p
 import { migrate_hub_remint_legacy_uuids } from './migrate_hub_remint_uuids.js';
 import { migrate_identity_lifecycle } from './migrate_identity_lifecycle.js';
 import { migrate_gethugs_sync } from '../../services/gethugs_sync.js';
+import { migrate_hug_assistant_setting } from '../../services/hug_assistant_setting.js';
 
 const log = get_logger('boot');
 
@@ -535,6 +536,8 @@ export async function migrate_hub_schema(sequelize: Sequelize): Promise<void> {
 
     // Every org's Hugs live in getHugs (PLAN-gethugs-step8-cutover.md decision 1): the per-org switch is gone.
     await sequelize.query('ALTER TABLE cliq.orgs DROP COLUMN IF EXISTS hugs_provider');
+    // The org's HUG Assistant setting (PLAN-cliq-hug-assistant.md): its own column, not an agent's settings.
+    await migrate_hug_assistant_setting(sequelize);
 
     // Marks and links for the getHugs reconcile (PLAN-gethugs-step2-provisioning.md sub-step 2).
     await migrate_gethugs_sync(sequelize);

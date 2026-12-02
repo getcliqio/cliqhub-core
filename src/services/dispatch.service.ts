@@ -1826,6 +1826,29 @@ export class DispatchService {
         }
     }
 
+    /**
+     * Push one top-level daemon setting (not an agent's — e.g. `hug_assistant.api_key`) to every online daemon of an
+     * org's realms; null removes it. A daemon that's offline gets it when it registers.
+     */
+    static async push_daemon_setting_to_org(org_id: string, key: string, value: string | null): Promise<void> {
+        const realms = await get_sequelize().query<{ id: string }>(
+            'SELECT id FROM cliq.realms WHERE org_id = :org_id AND deleted = false',
+            { replacements: { org_id }, type: QueryTypes.SELECT },
+        );
+        const seen = new Set<string>();
+        for (const realm of realms) {
+            for (const daemon of await DispatchService._get_online_daemons_for_realm(realm.id)) {
+                if (seen.has(daemon.id)) continue;
+                seen.add(daemon.id);
+                try {
+                    await command_outbox_enqueue(daemon.id, '/v1/settings/set', { workspace_dir: null, key, value });
+                } catch {
+                    log.warn(`failed to enqueue settings push ${key} to daemon ${daemon.id}`);
+                }
+            }
+        }
+    }
+
     private static async _get_online_daemons_for_realm(realm_id: string): Promise<Daemon[]> {
         const ids = await _realm_member_repo.find_all(
             { realm_id, member_type: 'daemon' } as any,
