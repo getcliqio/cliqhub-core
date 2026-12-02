@@ -2465,6 +2465,11 @@ export class RunService {
         }>,
     ): Promise<{ count: number; ids: string[] }> {
         log.debug('ingest_events', { run_id, daemon_id, count: events.length });
+        // The Hug Assistant's reply pieces go to getHugs and are never stored here (PLAN-cliq-hug-assistant.md).
+        if (events.some((e) => e.event_type === 'hug.assistant_reply')) {
+            const { assistant_replies } = await import('./gethugs_assistant.js');
+            events = await assistant_replies(run_id, daemon_id, events);
+        }
         if (events.length === 0) return { count: 0, ids: [] };
 
         const sq = get_sequelize();

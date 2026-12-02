@@ -17,6 +17,7 @@ import { get_logger } from '../lib/log.js';
 import { Hug } from '../models/index.js';
 import { gethugs_partner, type GethugsPartner } from './gethugs.service.js';
 import { gethugs_apply, type GethugsEvent } from './gethugs_events.js';
+import { gethugs_assistant_message, type AssistantMessageEvent } from './gethugs_assistant.js';
 import { gethugs_unanswered_forget } from './gethugs_unanswered.js';
 
 const log = get_logger('svc.gethugs_feed');
@@ -153,6 +154,11 @@ export async function run_gethugs_feed(partner: GethugsPartner, opts: { wait_s?:
                 return result;
             }
             for (const event of page.events) {
+                // The Hug Assistant: a person's message goes to the run's daemon (PLAN-cliq-hug-assistant.md).
+                if (event.type === 'hug.assistant_message') {
+                    await gethugs_assistant_message(event as unknown as AssistantMessageEvent);
+                    continue;
+                }
                 if (await gethugs_apply(event)) result.applied += 1;
                 // CliqHub tells its people (PLAN-gethugs-partner-notifications.md §2), once per event.
                 await gethugs_notify(event as HugNoticeEvent);

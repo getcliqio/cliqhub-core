@@ -149,4 +149,7 @@ export async function migrate_gethugs_sync(sequelize: ReturnType<typeof get_sequ
             UNIQUE (workspace_id, artifact_id, direction)
         )
     `);
+    // The Hug Assistant's replies (PLAN-cliq-hug-assistant.md): which getHugs reply each daemon reply became.
+    const { migrate_gethugs_assistant } = await import('./gethugs_assistant.js');
+    await migrate_gethugs_assistant(sequelize);
 }

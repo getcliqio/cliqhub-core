@@ -23,6 +23,8 @@ class Refused extends Error {
 }
 
 export class FakeGethugs {
+    /** The HUG Assistant's reply pieces sent (`hugs/send_reply`). */
+    replies: Array<{ hug_id: string; thread_id: string; reply_id: string; text: string; steps: unknown[]; end: string | null; first: boolean }> = [];
     orgs: Org[] = [];
     users: User[] = [];
     roles: Array<{ id: string; org_id: string; slug: string }> = [];
@@ -257,6 +259,9 @@ export class FakeGethugs {
                 }
                 const ws = this.workspaces.find((w) => w.id === b.workspace_id && w.org_id === b.org_id);
                 if (!ws) throw new Refused(404, 'not_found', 'Workspace not found');
+                if (b.assistant && !this.orgs.find((o) => o.id === b.org_id)?.assistant_enabled) {
+                    throw new Refused(403, 'forbidden', 'The HUG Assistant is off', { code: 'assistant_disabled' });
+                }
                 const tpl = this.templates.find((t) => t.id === b.template || t.versions.some((v) => v.id === b.template));
                 if (tpl?.archived_at) throw new Refused(409, 'conflict', `The template "${tpl.name}" is archived`, { code: 'template_archived' });
                 for (const a of b.attachments ?? []) {
@@ -288,6 +293,14 @@ export class FakeGethugs {
                     .sort((x, y) => (y.created_at ?? 0) - (x.created_at ?? 0));
                 const items = list.slice(0, b.limit ?? 50).map((h) => ({ id: h.id, title: h.title, workspace_id: h.workspace_id, status: h.status, created_at: h.created_at ?? 0, expires_at: h.expires_at }));
                 return { items, next_cursor: null, ...(b.with_total ? { total: list.length } : {}) };
+            }
+            case 'hugs/send_reply': {
+                // The HUG Assistant: a reply piece, recorded as sent; the first piece of a reply gets an id.
+                const h = this.hugs.find((x) => x.id === b.hug_id && x.workspace_id === b.workspace_id);
+                if (!h) throw new Refused(404, 'not_found', 'Hug not found');
+                const reply_id = b.reply_id ?? this.id('msg');
+                this.replies.push({ hug_id: b.hug_id, thread_id: b.thread_id, reply_id, text: b.text ?? '', steps: b.steps ?? [], end: b.end ?? null, first: !b.reply_id });
+                return { reply_id, state: b.end ?? 'streaming' };
             }
             case 'hugs/close': {
                 const h = this.hugs.find((x) => x.id === b.hug_id && x.workspace_id === b.workspace_id);

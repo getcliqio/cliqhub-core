@@ -267,8 +267,12 @@ export async function gethugs_create(input: GethugsCreateInput, partner: Gethugs
         throw err instanceof HugsError ? relay_error(err, 'documents/upload') : err;
     }
     let made: { id: string; expires_at: number };
-    try {
-        made = await client.hugs.create({
+    // The Hug Assistant (PLAN-cliq-hug-assistant.md): offered when the org has it on, with a key.
+    const { assistant_for_create } = await import('./gethugs_assistant.js');
+    const assistant = await assistant_for_create(input.org_id, input.run_id);
+    /** `fallback`: the ask again without the assistant — its own key, as it's a different request. */
+    const create = (with_assistant: boolean, fallback = false) =>
+        client.hugs.create({
             ref_id: `cliqhub:run:${input.run_id}`,
             template,
             title: spec.title,
@@ -280,7 +284,18 @@ export async function gethugs_create(input: GethugsCreateInput, partner: Gethugs
             context: { org: input.org_id, realm: input.realm_id, team: run?.team_label ?? null, run_id: input.run_id, phase: input.phase, iteration: input.iteration },
             expires_in_min: spec.expires_in_min!,
             ...(spec.reminders ? { reminders: spec.reminders } : {}),
-        } as never, { idempotency_key: id }) as unknown as { id: string; expires_at: number };
+            ...(with_assistant && assistant ? { assistant } : {}),
+        } as never, { idempotency_key: fallback ? `${id}:no-assistant` : id }) as unknown as Promise<{ id: string; expires_at: number }>;
+    try {
+        try {
+            made = await create(Boolean(assistant));
+        } catch (err) {
+            // getHugs hasn't caught up with the org's setting yet (the sync is due): ask without the assistant.
+            if (!(assistant && err instanceof HugsError && err.details?.code === 'assistant_disabled')) throw err;
+            log.warn('gethugs_assistant_not_synced', { org_id: input.org_id, run_id: input.run_id });
+            await gethugs_mark(input.org_id);
+            made = await create(false, true);
+        }
     } catch (err) {
         // The template was archived while its team wasn't installed, and the team is back: the org's reconcile restores
         // it (marked now), and cliqd retries. A team that's gone keeps getHugs' refusal.
@@ -335,7 +350,11 @@ export async function gethugs_create(input: GethugsCreateInput, partner: Gethugs
     return { hug_id: id, hug_url: gethugs_hug_url(made.id) };
 }
 
-/** The partner's client in a getHugs Hug's org and workspace, or null when the org's link is gone. */
+/** The partner's client in a getHugs Hug's org and workspace, or null when the org's link is gone (for the Hug Assistant too). */
+export async function gethugs_client_for(hug: Pick<Hug, 'org_id' | 'gethugs_workspace_id'>): Promise<HugsClient | null> {
+    return client_for(hug);
+}
+
 async function client_for(hug: Pick<Hug, 'org_id' | 'gethugs_workspace_id'>): Promise<HugsClient | null> {
     const g_org = await link(hug.org_id, 'org', hug.org_id);
     return g_org ? gethugs_partner().in_workspace(g_org, hug.gethugs_workspace_id) : null;
