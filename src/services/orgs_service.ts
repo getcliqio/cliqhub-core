@@ -1,4 +1,5 @@
 import { ApiError } from '../errors/api_error.js';
+import { get_hug_assistant, update_hug_assistant, type HugAssistantChange } from './hug_assistant_setting.js';
 import { org_permissions, visible_realm_ids } from '../auth/route_policy/visible.js';
 import { get_logger } from '../lib/log.js';
 import { RESERVED_SCOPES, SLUG_PATTERN } from '../config/env.js';
@@ -271,6 +272,8 @@ export class OrgsService {
                 ? { invite_id: owner_invite.id, email: owner_invite.email, expires_at: new Date(owner_invite.expires_at).toISOString() }
                 : null,
             my_role,
+            // The Hug Assistant setting (no key: only whether one is set).
+            hug_assistant: await get_hug_assistant(org.id),
             members,
             scopes,
             roles,
@@ -500,14 +503,16 @@ export class OrgsService {
      * @throws ApiError 403 when a non-owner (and non site admin) names an owner;
      *   404 when `owner_id` is not an active member; 409 when the org has no owner role.
      */
-    async update(auth: AuthContext, params: { org_id: string; display_name?: string; owner_id?: string }) {
+    async update(auth: AuthContext, params: { org_id: string; display_name?: string; owner_id?: string; hug_assistant?: HugAssistantChange }) {
         log.debug('update', { org_id: params.org_id, user_id: auth.user?.id });
         // Route policy: org.settings in org_id.
         if (params.owner_id) await this._make_owner(auth, params.org_id, params.owner_id);
         if (params.display_name !== undefined) await this._org_repo.update_display_name(params.org_id, params.display_name);
-        await gethugs_mark(params.org_id);
+        // The Hug Assistant (PLAN-cliq-hug-assistant.md): its own setting; marks the org for getHugs when on/off changes.
+        const hug_assistant = params.hug_assistant ? await update_hug_assistant(params.org_id, params.hug_assistant, auth.user!.id) : undefined;
+        if (params.display_name !== undefined || params.owner_id) await gethugs_mark(params.org_id);
         log.info('org_updated', { org_id: params.org_id, owner_id: params.owner_id });
-        return { updated: true };
+        return { updated: true, ...(hug_assistant ? { hug_assistant } : {}) };
     }
 
     private async _make_owner(auth: AuthContext, org_id: string, user_id: string): Promise<void> {

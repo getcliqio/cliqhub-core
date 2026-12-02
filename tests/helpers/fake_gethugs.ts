@@ -6,7 +6,7 @@
  */
 
 type Ext = { source: string; id: string } | null;
-interface Org { id: string; name: string; status: 'active' | 'suspended'; version: number; external: Ext; notifications: 'gethugs' | 'partner' }
+interface Org { id: string; name: string; status: 'active' | 'suspended'; version: number; external: Ext; notifications: 'gethugs' | 'partner'; assistant_enabled?: boolean }
 interface User { id: string; org_id: string; email: string; name: string | null; type: 'person'; status: 'invited' | 'active' | 'deactivated'; role_id: string; external: Ext }
 interface Workspace { id: string; org_id: string; name: string; archived_at: number | null; external: Ext; members: Map<string, string> }
 interface Channel { id: string; org_id: string; workspace_id: string | null; personal_user_id: string | null; name: string; enabled: boolean; archived_at: number | null; external: Ext; version: number }
@@ -347,7 +347,7 @@ export class FakeGethugs {
             case 'site/update_org': {
                 const o = this.orgs.find((x) => x.id === b.org_id)!;
                 if (o.version !== b.version) throw new Refused(409, 'version_conflict', 'stale');
-                Object.assign(o, { name: b.name ?? o.name, notifications: b.notifications ?? o.notifications, version: o.version + 1 });
+                Object.assign(o, { name: b.name ?? o.name, notifications: b.notifications ?? o.notifications, assistant_enabled: b.assistant_enabled ?? o.assistant_enabled ?? false, version: o.version + 1 });
                 return o;
             }
             case 'site/suspend_org': { const o = this.orgs.find((x) => x.id === b.org_id)!; o.status = 'suspended'; o.version++; return o; }

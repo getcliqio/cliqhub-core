@@ -22,6 +22,7 @@ import { get_sequelize } from '../db/sequelize.js';
 import { get_logger } from '../lib/log.js';
 import type { GethugsPartner } from './gethugs.service.js';
 import { reconcile_templates } from './gethugs_templates.js';
+import { get_hug_assistant } from './hug_assistant_setting.js';
 
 const log = get_logger('gethugs_reconcile');
 
@@ -48,7 +49,7 @@ export interface ReconcileResult {
 // ── getHugs shapes (only what the reconcile reads) ─────────────────────────────────────────────────────────────
 
 type External = { source: string; id: string } | null;
-interface HOrg { id: string; name: string; status: 'active' | 'suspended' | 'deleted'; version: number; external: External; notifications?: 'gethugs' | 'partner' }
+interface HOrg { id: string; name: string; status: 'active' | 'suspended' | 'deleted'; version: number; external: External; notifications?: 'gethugs' | 'partner'; assistant_enabled?: boolean }
 interface HUser { id: string; email: string; name: string | null; type: string; status: 'invited' | 'active' | 'deactivated'; role: { id: string; slug: string }; external: External }
 interface HWorkspace { id: string; name: string; archived_at: number | null; external: External }
 interface HMember { user_id: string; role: WorkspaceRole }
@@ -182,6 +183,12 @@ export async function gethugs_reconcile(org_id: string, partner: GethugsPartner)
             const current = h_org;
             h_org = (await attempt('org', org_id, () => call<HOrg>('site/update_org', { org_id: current.id, version: current.version, ...patch }, ref('org', org_id)))) ?? h_org;
         }
+    }
+    // The Hug Assistant (PLAN-cliq-hug-assistant.md): on in getHugs when the org has it on here — a new org's included.
+    const assistant = (await get_hug_assistant(org_id)).enabled;
+    if ((h_org.assistant_enabled ?? false) !== assistant) {
+        const current = h_org;
+        h_org = (await attempt('org', org_id, () => call<HOrg>('site/update_org', { org_id: current.id, version: current.version, assistant_enabled: assistant }, ref('org', org_id)))) ?? h_org;
     }
     const g_org = h_org.id;
 

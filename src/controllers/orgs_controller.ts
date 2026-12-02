@@ -80,6 +80,7 @@ export class OrgsController extends BaseController {
             org_id: body.org_id,
             display_name: body.display_name,
             owner_id: body.owner_id,
+            hug_assistant: body.hug_assistant,
         });
         log.info('org_updated', { org_id: body.org_id });
         this.ok(res, result);

@@ -71,8 +71,15 @@ export const OrgInput = z.object({
         .describe('Human-readable org name'),
     owner_id: z.string().uuid().optional()
         .describe('Active member to make an owner of the org (site admin or an existing owner only). Orgs may have several owners; the first one becomes the org\'s primary owner.'),
-}).refine((b) => b.display_name !== undefined || b.owner_id !== undefined, {
-    message: 'At least one of display_name or owner_id is required',
+    hug_assistant: z.object({
+        enabled: z.boolean().optional().describe('Whether run Hugs offer the Hug Assistant (with a key and a model)'),
+        provider: z.enum(['anthropic', 'openai', 'gemini']).optional().describe('The model provider'),
+        model: z.string().max(200).optional().describe('The model (default for Anthropic: claude-opus-5-5; required for OpenAI and Gemini)'),
+        api_key: z.string().max(500).nullable().optional().describe('The assistant\'s own API key for the provider (write-only); null removes it'),
+    }).strict().optional()
+        .describe('The org\'s Hug Assistant setting (PLAN-cliq-hug-assistant.md)'),
+}).refine((b) => b.display_name !== undefined || b.owner_id !== undefined || b.hug_assistant !== undefined, {
+    message: 'At least one of display_name, owner_id or hug_assistant is required',
 });
 
 export type OrgInput = z.infer<typeof OrgInput>;
