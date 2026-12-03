@@ -95,6 +95,8 @@ vi.mock('../../../src/models/index.js', () => ({
     NotificationChannel: { destroy: vi.fn().mockResolvedValue(0) },
     OrgAgentSetting: { destroy: vi.fn().mockResolvedValue(0) },
     AgentCatalog: { destroy: vi.fn().mockResolvedValue(0) },
+    // Loaded through the Hug Assistant setting (audit of its changes); not used here.
+    AuditLog: {},
 }));
 
 vi.mock('../../../src/auth/jwt.js', () => ({
