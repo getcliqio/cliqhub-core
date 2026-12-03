@@ -8,9 +8,10 @@
  *
  * An invite's link token is issued once (lib/secure_token.ts) and stored as a
  * hash plus an encrypted copy, so "send again" and the sweep's reminders reuse
- * the same link; no response, event or log contains the token. Every change
- * raises its `invite.<kind>.<action>` event after commit
- * ({@link OrgEventService}); when the invite email could not be sent, the
+ * the same link; no response, event or log contains the token. After commit,
+ * every change sends its own messages (the invite email and its link, inbox
+ * items) and then raises its `invite.<kind>.<action>` event as a record
+ * ({@link OrgMessageService}); when the invite email could not be sent, the
  * response carries `invite_url` so the inviter can pass the link on.
  */
 
@@ -33,7 +34,8 @@ import { issue_token } from '../lib/secure_token.js';
 import { get_logger } from '../lib/log.js';
 import { invite_event, type EventActor } from '../notifications/org_events.js';
 import { resolve_delivery_links } from '../notifications/delivery_links.js';
-import { OrgEventService, type PendingOrgEvent } from './org_event.service.js';
+import { type PendingOrgEvent } from './org_event.service.js';
+import { OrgMessageService } from './org_message.service.js';
 import type { ReactivationService } from './reactivation.service.js';
 import { RealmService } from './realm.service.js';
 import { ensure_personal_channel } from './per_user_channel.service.js';
@@ -337,7 +339,7 @@ export class InvitationsService {
         }
 
         const ctx = await load_context(invite, t);
-        const event = OrgEventService.raise_after_commit(t, {
+        const event = OrgMessageService.send_after_commit(t, {
             event: invite_event(invite_kind(invite.target, invite.role), 'sent'),
             org_id: invite.org_id,
             realm_id: invite.realm_id,
@@ -498,7 +500,7 @@ export class InvitationsService {
             await invite_model(invite.table).update({ status: 'revoked' }, { where: { id: invite.id }, transaction: t });
             await drop_pending_membership(invite, now, t);
             const ctx = await load_context(invite, t);
-            OrgEventService.raise_after_commit(t, {
+            OrgMessageService.send_after_commit(t, {
                 event: invite_event(invite_kind(invite.target, invite.role), 'revoked'),
                 org_id: invite.org_id,
                 realm_id: invite.realm_id,
@@ -606,7 +608,7 @@ export class InvitationsService {
             }, { where: { id: invite.id }, transaction: t });
 
             const ctx = await load_context(invite, t);
-            OrgEventService.raise_after_commit(t, {
+            OrgMessageService.send_after_commit(t, {
                 event: invite_event(invite_kind(invite.target, invite.role), 'accepted'),
                 org_id: invite.org_id,
                 realm_id: invite.realm_id,
@@ -680,7 +682,7 @@ export class InvitationsService {
             const actor: EventActor = auth.user ? { user_id: String(auth.user.id) }
                 : invitee ? { user_id: String(invitee.id) }
                 : { invitee_email: invite.email };
-            OrgEventService.raise_after_commit(t, {
+            OrgMessageService.send_after_commit(t, {
                 event: invite_event(invite_kind(invite.target, invite.role), 'declined'),
                 org_id: invite.org_id,
                 realm_id: invite.realm_id,

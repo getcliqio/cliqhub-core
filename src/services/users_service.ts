@@ -23,7 +23,7 @@ import { assert_password_rules, normalize_email, normalize_username } from '../l
 import { equals_first, list_order, nulls_last, type SortColumns, type SortDir } from '../lib/list_sort.js';
 import { Org, Scope, User } from '../models/index.js';
 import { ensure_account_org, ensure_account_scope } from './account_org.js';
-import { OrgEventService } from './org_event.service.js';
+import { OrgMessageService } from './org_message.service.js';
 import { ReactivationService } from './reactivation.service.js';
 import { PasswordLinkService } from './password_link.service.js';
 import { resolve_delivery_links } from '../notifications/delivery_links.js';
@@ -395,7 +395,7 @@ export class UsersService {
             await ensure_account_scope(row.id, row.username, row.display_name ?? row.username, org_id, t);
 
             const issued = await this._password_links.issue(row.id, 'setup', { requested_by: auth.user!.id, transaction: t });
-            const raised = OrgEventService.raise_after_commit(t, {
+            const raised = OrgMessageService.send_after_commit(t, {
                 event: USER_SETUP_SENT,
                 org_id,
                 actor: { user_id: auth.user!.id },
@@ -696,7 +696,7 @@ export class UsersService {
         const { pending, link } = await get_db_sequelize().transaction(async (t) => {
             const org_id = (await ensure_account_org(user.id, user.username!, t)).id;
             const issued = await this._password_links.issue(user.id, 'reset', { requested_by, transaction: t });
-            const raised = OrgEventService.raise_after_commit(t, {
+            const raised = OrgMessageService.send_after_commit(t, {
                 event: USER_PASSWORD_RESET_SENT,
                 org_id,
                 actor: { user_id: requested_by ?? user.id },
@@ -886,7 +886,7 @@ export class UsersService {
             // The notice goes through the user's live account org; without one there is nobody to send it through.
             const account = await Org.findOne({ where: { slug: row.username, deleted_at: null }, attributes: ['id'], raw: true, transaction: t });
             const raised = account
-                ? OrgEventService.raise_after_commit(t, {
+                ? OrgMessageService.send_after_commit(t, {
                     event: USER_PASSWORD_CHANGED,
                     org_id: String(account.id),
                     actor: { user_id: row.id },

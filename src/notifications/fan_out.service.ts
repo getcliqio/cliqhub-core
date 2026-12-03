@@ -114,26 +114,23 @@ export class NotificationFanOutService {
 	}
 
 	/**
-	 * Org event delivery (invites, org lifecycle, account emails).
+	 * An invite's or account's own messages (invites, org lifecycle, account emails) — not an event: the resource sends
+	 * them itself ({@link OrgMessageService}), whatever events and rules exist (PLAN-resources-not-events.md step 2).
+	 * The messages in {@link default_rule_specs} reach their people — one email per recipient, and one inbox row per
+	 * recipient account. Links built from `link` go only to the recipient they belong to (the invitee, or the user of a
+	 * password link). Never throws for delivery failures.
 	 *
-	 * Built-in messages first: the invite and account messages in
-	 * {@link default_rule_specs} always reach their people — one email per
-	 * recipient, and one inbox row per recipient account — whatever rules the
-	 * org has. Links built from `link` go only to the recipient they belong to
-	 * (the invitee, or the user of a password link). Then every rule people
-	 * added for the event delivers to its channel's destinations, as for any
-	 * event. Never throws for delivery failures.
-	 *
-	 * @param event - The stored org event (`payload` is {@link OrgEventPayload}).
-	 * @param link - Where the email link comes from, when the event carries one.
+	 * @param message - The message, shaped like an event but never stored (`payload` is {@link OrgEventPayload}; `id`
+	 *   is null: email records point at what they're about — the invite, reset or user).
+	 * @param link - Where the email link comes from, when the message carries one.
 	 */
-	static async notify_org(
-		event: SubmittedEvent,
+	static async send_org_messages(
+		message: Omit<SubmittedEvent, 'id'> & { id: string | null },
 		link?: DeliveryLinkRef,
-	): Promise<{ status: NotificationDispatchStatus; deliveries: OrgDeliveryOutcome[] }> {
-		const org_id = event.org_id ? String(event.org_id) : '';
-		if (!org_id) return { status: 'skipped', deliveries: [] };
-
+	): Promise<OrgDeliveryOutcome[]> {
+		const org_id = message.org_id ? String(message.org_id) : '';
+		if (!org_id) return [];
+		const event = message as SubmittedEvent;
 		const org_payload = event.payload as unknown as OrgEventPayload;
 		const payload = await to_payload(event);
 		const type = event.type as OrgEventType;
@@ -147,8 +144,6 @@ export class NotificationFanOutService {
 
 		const deliveries: OrgDeliveryOutcome[] = [];
 		const done = new Set<string>();
-
-		// 1. Built-in messages: not rules, not channels — they always go to their people.
 		const account = await OrgSeedService.is_account_org(org_id);
 		for (const spec of default_rule_specs(account).filter((m) => m.event === type)) {
 			const rule_id = `built-in:${spec.system_key}`;
@@ -177,8 +172,26 @@ export class NotificationFanOutService {
 					: await deliver_inbox({ ...payload, ...words }, null, r.user_id, rule_id, org_id));
 			}
 		}
+		return deliveries;
+	}
 
-		// 2. Rules people added for the event: their channels' destinations, like any event.
+	/**
+	 * An org event (invites, org lifecycle, account emails), after the change it records: the rules people added for it
+	 * deliver to their channels' destinations, as for any event. The people the change concerns got their messages from
+	 * the resource itself ({@link send_org_messages}), not from here. Never throws for delivery failures.
+	 *
+	 * @param event - The stored org event (`payload` is {@link OrgEventPayload}).
+	 */
+	static async notify_org(
+		event: SubmittedEvent,
+	): Promise<{ status: NotificationDispatchStatus; deliveries: OrgDeliveryOutcome[] }> {
+		const org_id = event.org_id ? String(event.org_id) : '';
+		if (!org_id) return { status: 'skipped', deliveries: [] };
+		const payload = await to_payload(event);
+		const deliveries: OrgDeliveryOutcome[] = [];
+		const done = new Set<string>();
+
+		// Rules people added for the event: their channels' destinations, like any event.
 		const rules = await NotificationService.resolve_org_rules({ event: event.type, org_id });
 		const channels = new Map(
 			(await NotificationService.find_enabled_channels([...new Set(rules.map((r) => r.channel_id))]))

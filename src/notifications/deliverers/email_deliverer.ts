@@ -40,8 +40,8 @@ const log = get_logger('notify.email');
  */
 export interface EmailMessageInput {
 	event: OrgEventType;
-	/** `events.id`. */
-	event_id: string;
+	/** `events.id` when an event sends it; null for an invite's or account's own message (not an event). */
+	event_id: string | null;
 	org_id: string;
 	realm_id: string | null;
 	/** The channel of a rule people added; null for a built-in message. */

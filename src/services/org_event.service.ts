@@ -1,13 +1,13 @@
 /**
  * Raises org-scoped identity events (invites, org lifecycle, account emails;
- * see notifications/org_events.ts).
+ * see notifications/org_events.ts) — the record of a change, for the org's
+ * rules and history. Nothing depends on it (PLAN-resources-not-events.md):
+ * the people a change concerns get their messages from the change itself
+ * ({@link OrgMessageService}), which raises the event afterwards.
  *
  * An event is stored in `events` (payload `{ actor, data }`, no token or
  * link) and delivered through the org's notification rules by
- * {@link NotificationFanOutService.notify_org}. Services raise events with
- * {@link OrgEventService.raise_after_commit} inside their transaction, so an
- * event exists only for a committed change, then read the outcome
- * (`email_sent`) once the transaction has returned.
+ * {@link NotificationFanOutService.notify_org}.
  */
 
 import { randomUUID } from 'node:crypto';
@@ -73,11 +73,10 @@ export class OrgEventService {
                 created_at: Date.now(),
             });
             event_id = row.id;
-            const { status, deliveries } = await NotificationFanOutService.notify_org(to_dto(row), input.link);
-            const emails = deliveries.filter((d) => d.type === 'email' && d.ok);
-            const email_sent = input.link ? emails.some((d) => d.with_links) : emails.length > 0;
-            log.info('org_event_raised', { event: input.event, event_id, org_id: input.org_id, notifications: status, email_sent });
-            return { event_id, status: status === 'deferred' ? 'skipped' : status, deliveries, email_sent };
+            const { status, deliveries } = await NotificationFanOutService.notify_org(to_dto(row));
+            log.info('org_event_raised', { event: input.event, event_id, org_id: input.org_id, notifications: status });
+            // An event sends no one their messages: `email_sent` is the message's (OrgMessageService), never the event's.
+            return { event_id, status: status === 'deferred' ? 'skipped' : status, deliveries, email_sent: false };
         } catch (err) {
             log.error('org_event_failed', { event: input.event, event_id, org_id: input.org_id, error: err instanceof Error ? err.message : String(err) });
             return { event_id, status: 'failed', deliveries: [], email_sent: false };

@@ -25,7 +25,7 @@ import { migrate_identity_lifecycle } from '../../src/models/migrations/migrate_
 import { run_core_api_schema_migrations } from '../../src/models/migrations/control_plane_schema_migrations.js';
 import { strip_owner_only_permissions } from '../../src/models/migrations/migrate_org_roles.js';
 import { OrgSeedService, default_rule_specs } from '../../src/services/org_seed.service.js';
-import { OrgEventService } from '../../src/services/org_event.service.js';
+import { OrgMessageService } from '../../src/services/org_message.service.js';
 import { resolve_recipients } from '../../src/notifications/recipients.js';
 import { resolve_delivery_links } from '../../src/notifications/delivery_links.js';
 import { DELIVERER_BY_PROVIDER } from '../../src/notifications/deliverers/index.js';
@@ -249,7 +249,7 @@ describe.skipIf(!has_postgres)('identity lifecycle foundation', () => {
             const spy = vi.spyOn(email_deliverer, 'deliver_message');
 
             const data = data_for(invite.id, email);
-            const pending = await get_sequelize().transaction(async (t) => OrgEventService.raise_after_commit(t, {
+            const pending = await get_sequelize().transaction(async (t) => OrgMessageService.send_after_commit(t, {
                 event: 'invite.org.sent', org_id: s.acme, actor: { user_id: s.user.adam },
                 data, link: { kind: 'invite', table: 'account_invites', invite_id: invite.id },
             }));
@@ -277,7 +277,7 @@ describe.skipIf(!has_postgres)('identity lifecycle foundation', () => {
             const email = `sent${s.stamp}@authz.test`;
             const { invite } = await pending_invite(email);
             vi.spyOn(email_deliverer, 'deliver_message').mockResolvedValue({ sent: true, provider_message_id: '<m@test>', error: null });
-            const result = await OrgEventService.raise({
+            const result = await OrgMessageService.send({
                 event: 'invite.org.reminder', org_id: s.acme, actor: { system: 'sweep' },
                 data: data_for(invite.id, email), link: { kind: 'invite', table: 'account_invites', invite_id: invite.id },
             });
@@ -289,7 +289,7 @@ describe.skipIf(!has_postgres)('identity lifecycle foundation', () => {
             const email = `acc${s.stamp}@authz.test`;
             const { invite } = await pending_invite(email);
             const spy = vi.spyOn(email_deliverer, 'deliver_message');
-            const result = await OrgEventService.raise({
+            const result = await OrgMessageService.send({
                 event: 'invite.org.accepted', org_id: s.acme, actor: { user_id: s.user.nora },
                 data: data_for(invite.id, email),
             });
@@ -305,7 +305,7 @@ describe.skipIf(!has_postgres)('identity lifecycle foundation', () => {
             const email = `rb${s.stamp}@authz.test`;
             const { invite } = await pending_invite(email);
             await expect(get_sequelize().transaction(async (t) => {
-                OrgEventService.raise_after_commit(t, { event: 'invite.org.revoked', org_id: s.acme, actor: { user_id: s.user.adam }, data: data_for(invite.id, email) });
+                OrgMessageService.send_after_commit(t, { event: 'invite.org.revoked', org_id: s.acme, actor: { user_id: s.user.adam }, data: data_for(invite.id, email) });
                 throw new Error('boom');
             })).rejects.toThrow('boom');
             const rows = await HubEvent.findAll({ where: { type: 'invite.org.revoked', org_id: s.acme }, raw: true });

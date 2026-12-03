@@ -1,11 +1,11 @@
 /**
  * Email channel on live Postgres: org events raised through
- * OrgEventService reach the EmailDeliverer, which writes one
+ * OrgMessageService reach the EmailDeliverer, which writes one
  * `email_deliveries` row per send and reports `email_sent` back, with the
  * no-op sender (no BREVO_API_KEY) and with a stubbed transport.
  */
 
-import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest';
 import { Op } from 'sequelize';
 
 import { postgres_reachable } from '../migrated_platform/helpers/control_plane_store.js';
@@ -14,6 +14,7 @@ import { seed_authz, type Seed } from '../helpers/authz_seed.js';
 import { TEST_PUBLIC_APP_URL, use_test_link_env } from '../helpers/link_env.js';
 import { AccountInvite, EmailDelivery, HubEvent } from '../../src/models/index.js';
 import { get_sequelize } from '../../src/db/sequelize.js';
+import { OrgMessageService } from '../../src/services/org_message.service.js';
 import { OrgEventService } from '../../src/services/org_event.service.js';
 import { resolve_delivery_links } from '../../src/notifications/delivery_links.js';
 import { DELIVERER_BY_PROVIDER } from '../../src/notifications/deliverers/index.js';
@@ -81,7 +82,7 @@ describe.skipIf(!has_postgres)('Email delivery (built-in invite and account mess
         const email = `noop${s.stamp}@authz.test`;
         const { invite, token } = await pending_invite(email);
 
-        const pending = await get_sequelize().transaction(async (t) => OrgEventService.raise_after_commit(t, {
+        const pending = await get_sequelize().transaction(async (t) => OrgMessageService.send_after_commit(t, {
             event: 'invite.org.sent', org_id: s.acme, actor: { user_id: s.user.adam },
             data: data_for(invite.id, email), link: { kind: 'invite', table: 'account_invites', invite_id: invite.id },
         }));
@@ -91,7 +92,7 @@ describe.skipIf(!has_postgres)('Email delivery (built-in invite and account mess
         const rows = await rows_for(invite.id);
         expect(rows).toHaveLength(1);
         expect(rows[0]).toMatchObject({
-            event: 'invite.org.sent', event_id: result.event_id, org_id: s.acme, channel_id: null, // built-in message: no channel
+            event: 'invite.org.sent', event_id: null, org_id: s.acme, channel_id: null, // the invite's own message: no event, no channel
             to: email, ok: false, provider_message_id: null, error: 'email sending is not configured',
         });
         expect(JSON.stringify(rows[0])).not.toContain(token);
@@ -106,7 +107,7 @@ describe.skipIf(!has_postgres)('Email delivery (built-in invite and account mess
         const email = `stub${s.stamp}@authz.test`;
         const { invite, token } = await pending_invite(email);
 
-        const result = await OrgEventService.raise({
+        const result = await OrgMessageService.send({
             event: 'invite.org.reminder', org_id: s.acme, actor: { system: 'sweep' },
             data: data_for(invite.id, email), link: { kind: 'invite', table: 'account_invites', invite_id: invite.id },
         });
@@ -125,13 +126,36 @@ describe.skipIf(!has_postgres)('Email delivery (built-in invite and account mess
         expect(event.payload_json).not.toContain(token);
     });
 
+    it('the invite sends its own email: with no event at all, the invitee still gets the accept link (PLAN-resources-not-events.md)', async () => {
+        const stub = new StubSender();
+        email_deliverer.use_sender(stub);
+        const email = `noevt${s.stamp}@authz.test`;
+        const { invite, token } = await pending_invite(email);
+        // As if invite events were removed: raising one does nothing.
+        const raise = vi.spyOn(OrgEventService, 'raise').mockResolvedValue({ event_id: null, status: 'skipped', deliveries: [], email_sent: false });
+        try {
+            const result = await OrgMessageService.send({
+                event: 'invite.org.sent', org_id: s.acme, actor: { user_id: s.user.adam },
+                data: data_for(invite.id, email), link: { kind: 'invite', table: 'account_invites', invite_id: invite.id },
+            });
+            expect(result).toMatchObject({ status: 'dispatched', email_sent: true, event_id: null });
+            expect(stub.sent.map((m) => m.to)).toEqual([[{ email }]]);
+            expect(stub.sent[0]!.html).toContain(`${TEST_PUBLIC_APP_URL}/invite/${token}`);
+            expect(await rows_for(invite.id)).toEqual([expect.objectContaining({ event: 'invite.org.sent', event_id: null, ok: true })]);
+            // The event, when raised, never carries the link.
+            expect(raise.mock.calls[0]![0]).not.toHaveProperty('link');
+        } finally {
+            raise.mockRestore();
+        }
+    });
+
     it('accepted: owners and inviter each get a notify email without the link, one row each', async () => {
         const stub = new StubSender();
         email_deliverer.use_sender(stub);
         const email = `acc${s.stamp}@authz.test`;
         const { invite, token } = await pending_invite(email);
 
-        const result = await OrgEventService.raise({
+        const result = await OrgMessageService.send({
             event: 'invite.org.accepted', org_id: s.acme, actor: { user_id: s.user.nora }, data: data_for(invite.id, email),
         });
 

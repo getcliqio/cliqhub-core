@@ -28,7 +28,7 @@ import { get_sequelize } from '../db/sequelize.js';
 import { get_logger } from '../lib/log.js';
 import { AccountInvite, OrgMember, RealmInvite, User } from '../models/index.js';
 import { ORG_ABANDONED, invite_event } from '../notifications/org_events.js';
-import { OrgEventService } from './org_event.service.js';
+import { OrgMessageService } from './org_message.service.js';
 import {
     drop_pending_membership, invite_event_data, invite_link, invite_model, load_context, to_record, type InviteTable,
 } from './invite_records.js';
@@ -91,7 +91,7 @@ async function send_reminders(now: Date): Promise<number> {
                 if (!invite) continue;
                 const ctx = await load_context(invite);
                 if (ctx.org.status === 'deleted') continue;
-                await OrgEventService.raise({
+                await OrgMessageService.send({
                     event: invite_event(invite_kind(invite.target, invite.role), 'reminder'),
                     org_id: invite.org_id,
                     realm_id: invite.realm_id,
@@ -159,7 +159,7 @@ async function expire_one(table: InviteTable, row: { id: string }, now: Date): P
         await drop_pending_membership(invite, now, t);
         const ctx = await load_context(invite, t);
         const kind = invite_kind(invite.target, invite.role);
-        OrgEventService.raise_after_commit(t, {
+        OrgMessageService.send_after_commit(t, {
             event: invite_event(kind, 'expired'),
             org_id: invite.org_id,
             realm_id: invite.realm_id,
@@ -178,7 +178,7 @@ async function expire_one(table: InviteTable, row: { id: string }, now: Date): P
             const removed = await soft_delete_user({ id: String(owner.id), username: owner.username ?? null }, t, now);
             realms.push(...removed.realms);
         }
-        OrgEventService.raise_after_commit(t, {
+        OrgMessageService.send_after_commit(t, {
             event: ORG_ABANDONED,
             org_id: invite.org_id,
             actor: { system: 'sweep' },
