@@ -49,6 +49,8 @@ export class Run extends BaseModel {
     /** The person who started it: the Hub submitter, or the person behind the token that created it (a daemon token: its creator). */
     declare started_by: string | null;
     declare started_at: number;
+    /** When an ended run last went live again (a resume); null if never resumed. `started_at` keeps the first start. */
+    declare resumed_at: number | null;
     declare completed_at: number | null;
     /** `@scope/slug` of the run's team, kept from when the run was created (PLAN-team-bundle S4.3). */
     declare team_label: string | null;
@@ -82,6 +84,7 @@ export class Run extends BaseModel {
             origin: { type: DataTypes.TEXT, allowNull: true },
             started_by: { type: DataTypes.TEXT, allowNull: true },
             started_at: { type: DataTypes.BIGINT, allowNull: false },
+            resumed_at: { type: DataTypes.BIGINT, allowNull: true },
             completed_at: { type: DataTypes.BIGINT },
             team_label: { type: DataTypes.TEXT, allowNull: true },
         }, ModelConfig.table_options(sequelize, 'team_runs'));
@@ -117,5 +120,6 @@ export type RunAttributes = {
     origin: string | null;
     started_by?: string | null;
     started_at: number;
+    resumed_at?: number | null;
     completed_at: number | null;
 };

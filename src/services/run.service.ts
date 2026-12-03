@@ -1085,6 +1085,9 @@ export class RunService {
         const existing = await _run_repo_rs.find_by_id(run_id);
         if (existing) {
             const was_running = existing.state === 'running';
+            // An ended run going live again is a resume; a re-register of a live run (running or
+            // awaiting input) is not. `started_at` keeps the first attempt's start.
+            const was_ended = ['completed', 'failed', 'crashed', 'cancelled'].includes(String(existing.state));
             await existing.update({
                 workspace_id: resolved_workspace_id,
                 team_id,
@@ -1104,6 +1107,7 @@ export class RunService {
                 error: null,
                 completed_at: null,
                 started_at: existing.started_at ?? now,
+                resumed_at: was_ended ? now : (existing.resumed_at ?? null),
                 lease_expires_at: lease_deadline('running'),
             });
             // Only fire run.started when we actually transition INTO

@@ -149,6 +149,7 @@ export function to_run_data(
         notify_channels: parse_json_field<string[]>(plain.notify_channels),
         lease_expires_at: lease,
         started_at: started,
+        resumed_at: coerce_ms(plain.resumed_at),
         completed_at: completed,
         team_label: plain.team_label == null ? null : String(plain.team_label),
         workspace_name: plain.workspace_name == null ? null : String(plain.workspace_name),

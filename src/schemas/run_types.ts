@@ -397,7 +397,9 @@ export const RunData = z.object({
     notify_channels: z.array(z.string()).nullable().optional()
         .describe('Notification channels chosen at run start for its lifecycle events, or null'),
     lease_expires_at: z.number().nullable().describe('Action lease expiry (unix ms)'),
-    started_at: z.number().describe('Start time (unix ms)'),
+    started_at: z.number().describe('Start time (unix ms) — the first attempt\'s, kept across resumes'),
+    resumed_at: z.number().nullable().optional()
+        .describe('When the run last went live again after it ended (a resume), unix ms; null if never resumed. Core API 10+'),
     completed_at: z.number().nullable().describe('Completion time (unix ms)'),
     team_label: z.string().nullable().optional().describe('Canonical @scope/team label'),
     workspace_name: z.string().nullable().optional().describe('Workspace display name'),
