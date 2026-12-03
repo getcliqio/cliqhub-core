@@ -1415,6 +1415,7 @@ async function backfill_per_user_channels(sq: Sequelize): Promise<void> {
         _mig_log.error('backfill_per_user_channels_failed', { error: (err as Error)?.message ?? String(err) });
     }
     await backfill_personal_channel_email(sq);
+    await backfill_run_resumed_at(sq);
     await migrate_realm_members_channels(sq);
     await migrate_built_in_messages(sq);
     await grant_admin_rules_manage(sq);
@@ -1658,6 +1659,61 @@ export async function backfill_personal_channel_email(sq: Sequelize): Promise<vo
         });
     } catch (err) {
         _mig_log.error('personal_channel_email_backfill_failed', { error: (err as Error)?.message ?? String(err) });
+    }
+}
+
+/** `cliq.settings` key marking the one-time `team_runs.resumed_at` backfill as done. */
+export const RESUMED_AT_BACKFILL_KEY = 'backfill.run_resumed_at_2026_12';
+
+/**
+ * One time (Dec 2026): `team_runs.resumed_at` for runs resumed before the column existed (Core API 10).
+ * From the Hub event log: the latest `run.resumed` (the daemon restarted the run), else the latest
+ * `run.resume_requested` (Core recorded the Resume; a few seconds earlier). Only empty rows, and only
+ * an event after the run's first start. Runs once — the `cliq.settings` key {@link RESUMED_AT_BACKFILL_KEY}
+ * is taken in the same transaction, so a second Core booting at the same time skips it.
+ * Returns the number of runs filled (0 when already done or deferred).
+ */
+export async function backfill_run_resumed_at(sq: Sequelize): Promise<number> {
+    try {
+        const [tables] = await sq.query(
+            `SELECT to_regclass('cliq.settings') AS s, to_regclass('cliq.events') AS e`,
+            { type: QueryTypes.SELECT },
+        ) as Array<{ s: string | null; e: string | null }>;
+        if (!tables?.s || !tables?.e) {
+            _mig_log.info('run_resumed_at_backfill_deferred', { reason: 'cliq.settings or cliq.events not created yet' });
+            return 0;
+        }
+        return await sq.transaction(async (t) => {
+            const claimed = await sq.query(
+                `INSERT INTO cliq."settings" ("key", "value", "updated_at") VALUES (:key, :value, NOW())
+                 ON CONFLICT ("key") DO NOTHING RETURNING "key"`,
+                { replacements: { key: RESUMED_AT_BACKFILL_KEY, value: new Date().toISOString() }, transaction: t, type: QueryTypes.SELECT },
+            );
+            if (claimed.length === 0) return 0;
+            const filled = await sq.query(`
+                UPDATE cliq."team_runs" r
+                SET "resumed_at" = e."at"
+                FROM (
+                    SELECT "run_id",
+                           COALESCE(
+                               MAX("created_at") FILTER (WHERE "type" = 'run.resumed'),
+                               MAX("created_at") FILTER (WHERE "type" = 'run.resume_requested')
+                           ) AS "at"
+                    FROM cliq."events"
+                    WHERE "type" IN ('run.resumed', 'run.resume_requested') AND "run_id" IS NOT NULL
+                    GROUP BY "run_id"
+                ) e
+                WHERE r."run_id" = e."run_id"
+                  AND r."resumed_at" IS NULL
+                  AND e."at" > r."started_at"
+                RETURNING r."run_id"
+            `, { transaction: t, type: QueryTypes.SELECT });
+            _mig_log.info('run_resumed_at_backfilled', { runs: filled.length });
+            return filled.length;
+        });
+    } catch (err) {
+        _mig_log.error('run_resumed_at_backfill_failed', { error: (err as Error)?.message ?? String(err) });
+        return 0;
     }
 }
 
