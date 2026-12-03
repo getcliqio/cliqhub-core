@@ -11,8 +11,6 @@ import type { NotificationDispatchStatus } from './types.js';
  * realm_id is present, account path otherwise.
  */
 export async function route_event(event: SubmittedEvent): Promise<NotificationDispatchStatus> {
-	// A Hug's events go to whom the Hug asked (PLAN-gethugs-partner-notifications.md §2), and to rules' channels.
-	if (event.type.startsWith('hug.')) return NotificationFanOutService.notify_hug(event);
 	return is_realm_event(event)
 		? NotificationFanOutService.notify_realm(event)
 		: NotificationFanOutService.notify_account(event);
@@ -25,7 +23,10 @@ function is_realm_event(event: SubmittedEvent): boolean {
 		t.startsWith('phase.') ||
 		t.startsWith('daemon.') ||
 		t.startsWith('realm.') ||
-		t.startsWith('custom.')
+		t.startsWith('custom.') ||
+		// A Hug's events are ordinary events, for rules: the people a Hug asks get its notices from the Hug itself
+		// (PLAN-resources-not-events.md step 3).
+		t.startsWith('hug.')
 	) return true;
 
 	if (t === 'notification.test' || t === 'notification.failed') {

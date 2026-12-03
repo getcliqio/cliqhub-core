@@ -211,33 +211,20 @@ export class NotificationFanOutService {
 	}
 
 	/**
-	 * A Hug's event (PLAN-gethugs-partner-notifications.md §2): CliqHub tells its people, through its own system.
+	 * A Hug's notice to the people it asked (PLAN-gethugs-partner-notifications.md §2) — not an event: the Hug sends it
+	 * itself ({@link gethugs_notify}), whatever events and rules exist (PLAN-resources-not-events.md step 3). Each person
+	 * gets it their own way — their personal channel (in-app, email, Slack, webhooks), or in-app without one — unless they
+	 * can't see the realm. (Hugs ask only people: their channels' external destinations, which a huggable channel can't
+	 * have, hear nothing — PLAN §R.)
 	 *
-	 * - **The people it asked** (`hugs.audience.people`), each their own way — their personal channel (in-app, email,
-	 *   Slack, webhooks), unless they switched the event off or can't see the realm. A reminder reaches only those getHugs
-	 *   says haven't answered (`payload.unanswered_user_ids`).
-	 * - **Rules** on the event (e.g. `#approvals` for awareness), like any event — but they get an event about the Hug, not
-	 *   the Hug: only the people it asked can open it, so a rule's copy has no link to it (see `hug_event_copy`).
-	 *
-	 * The payload carries `hug_id`; the event's `realm_id` and `run_id` are the Hug's.
+	 * @param notice - The notice, shaped like an event but never stored (`payload` carries `hug_id` and its link).
+	 * @param people - Whom: the people it asked (for a reminder, those who haven't answered).
 	 */
-	static async notify_hug(event: SubmittedEvent): Promise<NotificationDispatchStatus> {
-		const hug_id = String(event.payload?.hug_id ?? '');
-		const { Hug, NotificationChannel, ChannelDestination } = await import('../models/index.js');
-		const hug = hug_id ? await Hug.findByPk(hug_id, { attributes: ['id', 'audience'], raw: true }) as { id: string; audience: { asked?: Array<{ channel_ids?: string[] }>; people?: string[] } } | null : null;
-		if (!hug) return 'skipped';
-		const reminder = event.type === 'hug.reminded';
-		const asked = hug.audience?.people ?? [];
-		const unanswered = new Set(Array.isArray(event.payload?.unanswered_user_ids) ? (event.payload!.unanswered_user_ids as unknown[]).map(String) : []);
-		const people = reminder ? asked.filter((id) => unanswered.has(id)) : asked;
-
+	static async tell_hug_people(notice: Omit<SubmittedEvent, 'id'> & { id: null }, people: string[]): Promise<NotificationDispatchStatus> {
+		if (!people.length) return 'skipped';
+		const event = notice as unknown as SubmittedEvent;
+		const { NotificationChannel, ChannelDestination } = await import('../models/index.js');
 		const payload = await to_payload(event);
-		const about = hug_event_copy(payload);
-		// The rules' event and the people's Hug are different messages: neither stands in for the other, so each keeps its
-		// own once-per-person count (someone asked who also hears the event through a rule gets both).
-		const rule_sends = new EventSends();
-		rule_sends.event = event.type;
-		rule_sends.realm_id = event.realm_id?.trim() || null;
 		const sends = new EventSends();
 		sends.event = event.type;
 		sends.realm_id = event.realm_id?.trim() || null;
@@ -245,40 +232,22 @@ export class NotificationFanOutService {
 		let failed = 0;
 		const count = (ok: boolean) => { if (ok) delivered += 1; else failed += 1; };
 
-		// 1. Rules' channels first (as every event: shared channels before personal copies).
-		if (event.realm_id) {
-			const rule_ids = await NotificationService.resolve_rules({ event: event.type, realm_id: event.realm_id, org_id: event.org_id ? String(event.org_id) : undefined });
-			const channels = await realm_members_for_org_channel(await NotificationService.find_enabled_channels(rule_ids), event.realm_id ?? null);
-			for (const channel of channels) {
-				const owner = (channel as { user_id?: string | null }).user_id;
-				if (owner && (!await rule_sends.may_receive(String(owner)) || await rule_sends.person_off(String(owner)))) continue;
-				const members_way = MEMBERS_CHANNEL_KEYS.has(String((channel as { system_key?: unknown }).system_key ?? ''));
-				let ok = await deliver_destinations(parse_channel_destinations(channel), about, new Set(), { channel_id: channel.id, sends: rule_sends }, (channel as unknown as { secret: string | null }).secret ?? null);
-				if (members_way && await deliver_to_members_their_way(channel, about, rule_sends)) ok = true;
-				count(ok);
-			}
+		const personal = await NotificationChannel.findAll({
+			where: { user_id: people, enabled: 1 } as never,
+			include: [{ model: ChannelDestination, as: 'destinations_rows' }],
+		});
+		const reached = new Set<string>();
+		for (const pc of personal) {
+			const person = String((pc as { user_id: string }).user_id);
+			reached.add(person);
+			if (!await sends.may_receive(person) || await sends.person_off(person)) continue;
+			count(await deliver_destinations(parse_channel_destinations(pc), payload, new Set(), { channel_id: pc.id, sends }, (pc as unknown as { secret: string | null }).secret ?? null));
 		}
-
-		// 2. Its people, each their own way. (Hugs ask only people: their channels' external destinations, which a huggable
-		// channel can't have, hear nothing — PLAN §R.)
-		if (people.length) {
-			const personal = await NotificationChannel.findAll({
-				where: { user_id: people, enabled: 1 } as never,
-				include: [{ model: ChannelDestination, as: 'destinations_rows' }],
-			});
-			const reached = new Set<string>();
-			for (const pc of personal) {
-				const person = String((pc as { user_id: string }).user_id);
-				reached.add(person);
-				if (!await sends.may_receive(person) || await sends.person_off(person)) continue;
-				count(await deliver_destinations(parse_channel_destinations(pc), payload, new Set(), { channel_id: pc.id, sends }, (pc as unknown as { secret: string | null }).secret ?? null));
-			}
-			// Someone without a personal channel still gets it in-app.
-			for (const person of people) {
-				if (reached.has(person) || !sends.take(`inbox|user|${person}`)) continue;
-				if (!await sends.may_receive(person) || await sends.person_off(person)) continue;
-				count((await deliver_inbox(payload, null, person, 'hug', event.org_id ? String(event.org_id) : '')).ok);
-			}
+		// Someone without a personal channel still gets it in-app.
+		for (const person of people) {
+			if (reached.has(person) || !sends.take(`inbox|user|${person}`)) continue;
+			if (!await sends.may_receive(person) || await sends.person_off(person)) continue;
+			count((await deliver_inbox(payload, null, person, 'hug', event.org_id ? String(event.org_id) : '')).ok);
 		}
 
 		if (delivered === 0 && failed === 0) return 'skipped';
@@ -732,21 +701,6 @@ function default_message(
 	if (event.phase?.trim()) bits.push(event.phase.trim());
 	if (bits.length > 0) return bits.join(' · ');
 	return raw || event.type;
-}
-
-/**
- * What a rule gets about a Hug: an event — what happened — not the Hug, which only the people it asked can open. No
- * `hug_id` and no link to it, so the inbox and Slack treat it as any run event (a link to the run). Asked and reminded
- * say what happened rather than asking the reader.
- */
-export function hug_event_copy(p: NotificationPayload): NotificationPayload {
-	const { hug_id: _hug_id, url: _url, url_label: _label, ...rest } = p as NotificationPayload & { hug_id?: unknown; url?: unknown; url_label?: unknown };
-	const title = typeof p.hug_title === 'string' ? p.hug_title : '';
-	const asked_by = typeof p.asked_by === 'string' && p.asked_by ? p.asked_by : 'A run';
-	const words = p.event === 'hug.asked' ? { title: `Hug asked: ${title}`, message: `${asked_by} asked for input.` }
-		: p.event === 'hug.reminded' ? { title: `Hug reminder sent: ${title}`, message: 'Still waiting for an answer.' }
-		: null;
-	return { ...rest, ...(words ?? {}) } as NotificationPayload;
 }
 
 async function to_payload(event: SubmittedEvent): Promise<NotificationPayload> {

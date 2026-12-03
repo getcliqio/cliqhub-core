@@ -326,6 +326,26 @@ describe.skipIf(!has_postgres)('asking through getHugs', () => {
             expect(event.url ?? '').not.toContain('/hugs/');
         });
 
+        it('the Hug tells its people itself: with Hug events switched off entirely, every notice still arrives (PLAN-resources-not-events.md)', async () => {
+            const { EventSubmitService } = await import('../../src/services/events_service.js');
+            const submit = EventSubmitService.submit.bind(EventSubmitService);
+            const raised: string[] = [];
+            const spy = vi.spyOn(EventSubmitService, 'submit').mockImplementation(async (body, opts) => {
+                if (String(body.type).startsWith('hug.')) { raised.push(String(body.type)); throw new Error('no Hug events'); }
+                return submit(body, opts);
+            });
+            try {
+                const { hug_id } = await open({ channels: ['reviewers'] });
+                await gethugs_notify({ id: 'evt_off_1', type: 'hug.reminded', hug: { id: await gid(hug_id) }, seq: null, unanswered: [bob_ref()] });
+                await gethugs_notify({ type: 'hug.closed', hug: { id: await gid(hug_id) }, seq: null, outcome: 'Shipped' });
+                expect((await items(o.bob.id, hug_id)).map((i) => [i.event, i.done])).toEqual([['hug.asked', true], ['hug.reminded', true], ['hug.closed', false]]);
+                expect((await items(o.bob.id, hug_id))[0]!.url).toMatch(new RegExp(`/hugs/${hug_id}$`));
+                expect(raised).toEqual(['hug.asked', 'hug.reminded', 'hug.closed']); // tried, refused, and nothing above cared
+            } finally {
+                spy.mockRestore();
+            }
+        });
+
         it('a Hug’s updates reach the people it asks even if they had switched one — or everything — off (PLAN §S)', async () => {
             await PersonSettingsService.set(o.bob.id, 'all', 'hug.asked', 'off');
             await PersonSettingsService.set(o.bob.id, 'all', '*', 'off');

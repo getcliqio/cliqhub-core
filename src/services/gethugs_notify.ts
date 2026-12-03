@@ -1,8 +1,9 @@
 /**
  * CliqHub tells its people about Hugs (PLAN-gethugs-partner-notifications.md §2, Notifying): each getHugs event of a
- * Hug Core asked becomes a CliqHub event — `hug.asked`, `hug.reminded`, `hug.answered`, `hug.closed`, `hug.expired`,
- * `hug.cancelled` — raised by CliqHub and delivered by its own notification system (`NotificationFanOutService.notify_hug`):
- * the people the Hug asked, each their own way, the channels' other destinations, and rules.
+ * Hug Core asked becomes a notice — asked, reminded, answered, closed, expired, cancelled — that the Hug sends to the
+ * people it asked, each their own way (`NotificationFanOutService.tell_hug_people`). Separately, CliqHub raises a
+ * `hug.*` event about it for rules (awareness): only what happened, never the Hug (PLAN-resources-not-events.md).
+ * Removing those events changes nothing for the Hug's people.
  *
  * - **Once each**, whichever path brings the event (the feed, a Hug's catch-up, a page read again after a restart):
  *   `cliq.gethugs_notices` keeps a key per notice.
@@ -91,34 +92,84 @@ function words(type: HugEventType, title: string, extra: { asked_by?: string; an
     }
 }
 
-/** Raises one CliqHub `hug.*` event for a Hug of Core's. */
-async function raise(hug: Hug, type: HugEventType, extra: { asked_by?: string; answered_by?: string; outcome?: string | null; reason?: string | null; unanswered_user_ids?: string[] } = {}): Promise<void> {
+type Extra = { asked_by?: string; answered_by?: string; outcome?: string | null; reason?: string | null; unanswered_user_ids?: string[] };
+
+/** The words of an event about a Hug (for rules): what happened — never asking the reader, never the Hug. */
+function event_words(type: HugEventType, title: string, extra: { asked_by?: string; answered_by?: string; outcome?: string | null; reason?: string | null }): { title: string; message: string } {
+    if (type === 'hug.asked') return { title: `Hug asked: ${title}`, message: `${extra.asked_by ?? 'A run'} asked for input.` };
+    if (type === 'hug.reminded') return { title: `Hug reminder sent: ${title}`, message: 'Still waiting for an answer.' };
+    return words(type, title, extra);
+}
+
+/**
+ * Tells CliqHub's people about a Hug of Core's (PLAN-resources-not-events.md step 3): first the Hug's own notice to the
+ * people it asked — not an event, so nothing about events or rules can stop it — then, separately, the `hug.*` event for
+ * rules, which carries only what happened (no Hug id, no link to it: only the people it asked can open it).
+ */
+async function raise(hug: Hug, type: HugEventType, extra: Extra = {}): Promise<void> {
     const run = await Run.findOne({ where: { run_id: hug.run_id }, attributes: ['team_label', 'run_name'], raw: true }) as { team_label: string | null; run_name: string | null } | null;
     // Who asks: the team and the run's name (its slug; the run's id only when it has none).
     const asked_by = extra.asked_by ?? `${run?.team_label ?? 'cliq'} · ${run?.run_name ?? `run ${hug.run_id.slice(0, 8)}`}`;
-    const w = words(type, hug.title, { ...extra, asked_by });
-    const { EventSubmitService } = await import('./events_service.js');
-    await EventSubmitService.submit({
-        type,
+    const where = {
         realm_id: hug.realm_id,
         run_id: hug.run_id,
         phase: hug.phase,
         daemon_id: hug.daemon_id,
-        ...(run?.team_label ? { team: run.team_label } : {}),
+        team: run?.team_label ?? null,
+    };
+    const facts = {
+        hug_title: hug.title,
+        asked_by,
+        ...(extra.answered_by ? { answered_by: extra.answered_by } : {}),
+        ...(extra.outcome ? { outcome: extra.outcome } : {}),
+        ...(extra.reason ? { reason: extra.reason } : {}),
+    };
+
+    // 1. The Hug's notice, to the people it asked (a reminder: those who haven't answered).
+    const asked = (hug.audience as { people?: string[] } | null)?.people ?? [];
+    const unanswered = new Set(extra.unanswered_user_ids ?? []);
+    const people = type === 'hug.reminded' ? asked.filter((id) => unanswered.has(id)) : asked;
+    const w = words(type, hug.title, { ...extra, asked_by });
+    const { NotificationFanOutService } = await import('../notifications/fan_out.service.js');
+    const { EVENT_TYPE_SEVERITY } = await import('../schemas/event_types.js');
+    await NotificationFanOutService.tell_hug_people({
+        id: null,
+        type,
+        occurred_at: new Date().toISOString(),
+        org_id: hug.org_id,
+        ...where,
         title: w.title,
         message: w.message,
+        severity: EVENT_TYPE_SEVERITY[type],
         payload: {
+            ...facts,
             hug_id: hug.id,
-            hug_title: hug.title,
             url: cliq_hug_url(hug.id),
             url_label: type === 'hug.asked' || type === 'hug.reminded' ? 'Answer in CliqHub' : 'Open the Hug',
-            asked_by,
-            ...(extra.answered_by ? { answered_by: extra.answered_by } : {}),
-            ...(extra.outcome ? { outcome: extra.outcome } : {}),
-            ...(extra.reason ? { reason: extra.reason } : {}),
-            ...(extra.unanswered_user_ids ? { unanswered_user_ids: extra.unanswered_user_ids } : {}),
-        } as never,
-    }, { system: true });
+        },
+        actor_id: null,
+        created_at: Date.now(),
+        notifications: 'deferred',
+    }, people);
+
+    // 2. The event about it, for rules and history. Nothing above depends on it.
+    try {
+        const e = event_words(type, hug.title, { ...extra, asked_by });
+        const { EventSubmitService } = await import('./events_service.js');
+        await EventSubmitService.submit({
+            type,
+            realm_id: hug.realm_id,
+            run_id: hug.run_id,
+            phase: hug.phase,
+            daemon_id: hug.daemon_id,
+            ...(run?.team_label ? { team: run.team_label } : {}),
+            title: e.title,
+            message: e.message,
+            payload: facts as never,
+        }, { system: true });
+    } catch (err) {
+        log.warn('hug_event_failed', { hug_id: hug.id, type, error: err instanceof Error ? err.message : String(err) });
+    }
 }
 
 /** `hug.asked`, once, when getHugs accepted the ask. */
