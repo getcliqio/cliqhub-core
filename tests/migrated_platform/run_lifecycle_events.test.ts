@@ -18,6 +18,8 @@ import { randomUUID } from 'node:crypto';
 
 import { RunService } from '../../src/services/run.service.js';
 import { to_run_data } from '../../src/lib/mappers.js';
+import { backfill_run_resumed_at, RESUMED_AT_BACKFILL_KEY } from '../../src/models/migrations/control_plane_schema_migrations.js';
+import { get_sequelize } from '../../src/lib/sequelize.js';
 import { RealmService } from '../../src/services/realm.service.js';
 import { ScopeService } from '../../src/services/control_scope_service.js';
 import { WorkspaceService } from '../../src/services/workspace.service.js';
@@ -34,6 +36,7 @@ import {
     RealmMember,
     Run,
     RunEvent,
+    Setting,
     RunPhase,
 } from '../../src/models/index.js';
 
@@ -328,5 +331,57 @@ describe.skipIf(!has_postgres)('Run resumed_at', () => {
         await new Promise((r) => setTimeout(r, 5));
         await RunService.create(workspace_id, team_id, { run_id, realm_id, daemon_id });
         expect((await resumed_at_of(run_id)).resumed_at).toBeGreaterThan(first_resume);
+    });
+});
+
+describe.skipIf(!has_postgres)('backfill_run_resumed_at (runs resumed before Core API 10)', () => {
+    const T0 = 1_760_000_000_000;
+    const event = (run_id: string, type: string, at: number) => HubEvent.create({
+        id: randomUUID(), type, occurred_at: new Date(at).toISOString(), realm_id, run_id,
+        payload_json: '{}', created_at: at,
+    } as never);
+    const run_started_at = async (name: string) => {
+        const run_id = await RunService.create(workspace_id, team_id, { realm_id, daemon_id, run_name: name });
+        await Run.update({ started_at: T0 } as never, { where: { run_id } });
+        return run_id;
+    };
+    const resumed_at = async (run_id: string) => to_run_data((await Run.findByPk(run_id))!).resumed_at;
+
+    beforeEach(async () => {
+        await Setting.destroy({ where: { key: RESUMED_AT_BACKFILL_KEY } });
+    });
+
+    it('fills each empty run from its latest run.resumed, else its latest run.resume_requested, once', async () => {
+        const daemon_reported = await run_started_at('bf-resumed');
+        await event(daemon_reported, 'run.resume_requested', T0 + 1_000);
+        await event(daemon_reported, 'run.resumed', T0 + 2_000);
+        await event(daemon_reported, 'run.resume_requested', T0 + 5_000);
+        await event(daemon_reported, 'run.resumed', T0 + 6_000);
+
+        const requested_only = await run_started_at('bf-requested');
+        await event(requested_only, 'run.resume_requested', T0 + 3_000);
+
+        const never = await run_started_at('bf-never');
+        await event(never, 'run.started', T0 + 10);
+
+        const before_start = await run_started_at('bf-before');
+        await event(before_start, 'run.resumed', T0 - 1);
+
+        const already = await run_started_at('bf-already');
+        await Run.update({ resumed_at: T0 + 9_000 } as never, { where: { run_id: already } });
+        await event(already, 'run.resumed', T0 + 4_000);
+
+        expect(await backfill_run_resumed_at(get_sequelize())).toBe(2);
+
+        expect(await resumed_at(daemon_reported)).toBe(T0 + 6_000);
+        expect(await resumed_at(requested_only)).toBe(T0 + 3_000);
+        expect(await resumed_at(never)).toBeNull();
+        expect(await resumed_at(before_start)).toBeNull();
+        expect(await resumed_at(already)).toBe(T0 + 9_000);
+
+        // Runs once: the marker is taken, so a later boot changes nothing.
+        await Run.update({ resumed_at: null } as never, { where: { run_id: requested_only } });
+        expect(await backfill_run_resumed_at(get_sequelize())).toBe(0);
+        expect(await resumed_at(requested_only)).toBeNull();
     });
 });
