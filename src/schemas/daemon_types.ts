@@ -25,7 +25,9 @@ export type DaemonRegisterInput = z.infer<typeof DaemonRegisterInput>;
 /** POST /v1/daemons/heartbeat */
 export const DaemonHeartbeatInput = z.object({
     daemon_id: z.string().describe('Daemon id reporting liveness'),
-    // Legacy fields — heartbeat is pure liveness now.
+    runs: z.array(z.string().min(1)).max(1000).optional()
+        .describe("The runs this daemon is still running (running or awaiting input): their leases are renewed. Runs of another daemon, or that ended, are ignored."),
+    // Legacy fields (ignored).
     teams_hash: z.string().optional().describe('Legacy teams hash (ignored)'),
     teams: z.array(z.unknown()).optional().describe('Legacy teams roster (ignored)'),
 });

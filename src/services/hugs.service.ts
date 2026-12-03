@@ -383,17 +383,23 @@ export class HugsService {
     }
 
     /**
-     * The requester's status line for an open Hug (PLAN-hug-widgets §6.1 `progress`), from a `hug.progress` run activity
-     * event. Informational: written only for a Hug of `run_id` that `daemon_id` opened and that is still open; anything
-     * else is ignored.
+     * `hugs/update`: the requester changes its open Hug — today its status line (PLAN-hug-widgets §6.1 `progress`;
+     * null clears it). Only the daemon that opened it; an ended Hug is left as it is. Returns the Hug's status.
+     *
+     * @throws ApiError 404 — no such Hug; 403 — another daemon's Hug
      */
-    static async set_progress(run_id: string, daemon_id: string | null, hug_id: string, progress: string | null): Promise<void> {
-        if (!daemon_id) return;
-        const line = progress?.replace(/\s+/g, ' ').trim().slice(0, 200) || null;
-        const [count] = await Hug.update({ progress: line }, { where: { id: hug_id, run_id, daemon_id, status: 'open' } });
-        if (count === 0) return;
-        const hug = await Hug.findByPk(hug_id);
-        if (hug) await gethugs_progress(hug, line);
+    static async update(input: { hug_id: string; daemon_id: string; progress: string | null }): Promise<{ status: string }> {
+        const hug = await Hug.findByPk(input.hug_id);
+        if (!hug) throw ApiError.not_found('Hug not found');
+        if (hug.daemon_id !== input.daemon_id) throw ApiError.forbidden('Only the daemon that opened this Hug may change it');
+        if (hug.status !== 'open') return { status: hug.status };
+        const line = input.progress?.replace(/\s+/g, ' ').trim().slice(0, 200) || null;
+        const [count] = await Hug.update({ progress: line }, { where: { id: hug.id, status: 'open' } });
+        if (count > 0) {
+            await hug.reload();
+            await gethugs_progress(hug, line);
+        }
+        return { status: hug.status };
     }
 }
 

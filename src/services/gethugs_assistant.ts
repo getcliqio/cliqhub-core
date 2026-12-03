@@ -1,14 +1,14 @@
 /**
  * The Hug Assistant through CliqHub (PLAN-cliq-hug-assistant.md, step 3). cliqd never talks to getHugs, so Core
- * carries the conversation both ways, over the channels Hugs already use — no new endpoints:
+ * carries the conversation both ways:
  *
  * - **Offering:** a run's Hug offers the assistant when the org's setting is on, with a key ({@link assistant_for_create}).
  * - **Messages in:** getHugs' feed brings `hug.assistant_message`; Core maps the person to a cliq user, checks they may
  *   view the run (`runs.view` on its realm), and queues the message for the run's daemon on the command outbox — as its
  *   own type, never a Hug event the run's agent reads. Someone who may not view the run gets Core's refusal instead.
- * - **Replies out:** the daemon sends `hug.assistant_reply` run events; {@link assistant_replies} takes them out of the
- *   batch before anything is stored and passes each piece to getHugs (`hugs/send_reply`). Core keeps no reply text —
- *   only which getHugs reply a daemon's reply became, so later pieces add to it.
+ * - **Replies out:** the daemon calls `hugs/reply` (through its command outbox) with each piece; {@link assistant_reply}
+ *   passes it to getHugs (`hugs/reply`). Core keeps no reply text — only which getHugs reply a daemon's reply became,
+ *   so later pieces add to it (PLAN-resources-not-events.md step 5: a reply is an operation, not run activity).
  *
  * The provider and model travel with each message (never the key: the daemon has it from the org's settings).
  */
@@ -16,6 +16,7 @@ import { QueryTypes } from 'sequelize';
 
 import { visible_realm_ids } from '../auth/route_policy/visible.js';
 import { get_sequelize } from '../db/sequelize.js';
+import { ApiError } from '../lib/api_error.js';
 import { get_logger } from '../lib/log.js';
 import { Hug } from '../models/index.js';
 import { EXTERNAL_SOURCE } from './gethugs_reconcile.js';
@@ -26,8 +27,6 @@ const log = get_logger('svc.gethugs_assistant');
 
 /** What every run Hug offering the assistant says. */
 export const ASSISTANT_LABEL = 'Ask cliq about this run';
-/** The event a daemon's reply pieces come as. */
-export const ASSISTANT_REPLY_EVENT = 'hug.assistant_reply';
 /** How long a message waits for its daemon (the Hug may be long-lived; a reply after this is moot). */
 const DELIVER_MS = 10 * 60_000;
 
@@ -109,12 +108,14 @@ export async function gethugs_assistant_message(event: AssistantMessageEvent): P
 async function refuse(hug: Hug, thread_id: string, text: string): Promise<void> {
     const client = await gethugs_client_for(hug);
     if (!client) return;
-    await client.call('hugs/send_reply', { workspace_id: hug.gethugs_workspace_id, org_id: client.org, hug_id: hug.gethugs_id, thread_id, text, end: 'done' });
+    await client.call('hugs/reply', { workspace_id: hug.gethugs_workspace_id, org_id: client.org, hug_id: hug.gethugs_id, thread_id, text, end: 'done' });
 }
 
-/** One reply piece from a daemon (the event's payload). */
-interface ReplyPiece {
+/** One reply piece from a daemon (`hugs/reply`). */
+export interface ReplyPiece {
     hug_id: string;
+    /** The daemon replying. */
+    daemon_id: string;
     thread_id: string;
     /** The daemon's id for the reply, the same for all its pieces. */
     key: string;
@@ -124,31 +125,15 @@ interface ReplyPiece {
 }
 
 /**
- * Takes the reply pieces out of a daemon's event batch and passes them to getHugs, in order; returns the other events
- * (to be stored as usual). Only for Hugs of this run that this daemon asked; a piece that fails is logged and dropped.
+ * `hugs/reply`: passes one reply piece to getHugs. Only for a Hug this daemon opened.
+ *
+ * @throws ApiError 404 — no such Hug; 403 — another daemon's Hug
  */
-export async function assistant_replies<E extends { event_type: string; payload_json?: string | null }>(run_id: string, daemon_id: string | null, events: E[]): Promise<E[]> {
-    if (!events.some((e) => e.event_type === ASSISTANT_REPLY_EVENT)) return events;
-    const rest: E[] = [];
-    for (const e of events) {
-        if (e.event_type !== ASSISTANT_REPLY_EVENT) {
-            rest.push(e);
-            continue;
-        }
-        try {
-            const p = JSON.parse(e.payload_json ?? '{}') as ReplyPiece;
-            if (typeof p.hug_id !== 'string' || typeof p.thread_id !== 'string' || typeof p.key !== 'string') continue;
-            const hug = await Hug.findOne({ where: { id: p.hug_id, run_id } });
-            if (!hug || !daemon_id || hug.daemon_id !== daemon_id) {
-                log.warn('assistant_reply_refused', { run_id, hug_id: p.hug_id });
-                continue;
-            }
-            await send_piece(hug, p);
-        } catch (err) {
-            log.warn('assistant_reply_failed', { run_id, error: err instanceof Error ? err.message : String(err) });
-        }
-    }
-    return rest;
+export async function assistant_reply(p: ReplyPiece): Promise<void> {
+    const hug = await Hug.findByPk(p.hug_id);
+    if (!hug) throw ApiError.not_found('Hug not found');
+    if (hug.daemon_id !== p.daemon_id) throw ApiError.forbidden('Only the daemon that opened this Hug may reply on it');
+    await send_piece(hug, p);
 }
 
 async function send_piece(hug: Hug, p: ReplyPiece): Promise<void> {
@@ -158,7 +143,7 @@ async function send_piece(hug: Hug, p: ReplyPiece): Promise<void> {
     const [known] = await get_sequelize().query<{ gethugs_reply_id: string }>(
         'SELECT gethugs_reply_id FROM cliq.gethugs_assistant_replies WHERE key = :key', { replacements: { key }, type: QueryTypes.SELECT },
     );
-    const r = await client.call<{ reply_id: string }>('hugs/send_reply', {
+    const r = await client.call<{ reply_id: string }>('hugs/reply', {
         workspace_id: hug.gethugs_workspace_id,
         org_id: client.org,
         hug_id: hug.gethugs_id,

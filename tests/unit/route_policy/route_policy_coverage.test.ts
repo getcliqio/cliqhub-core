@@ -100,6 +100,8 @@ describe('route policy coverage', () => {
             "POST /v1/hugs/create",
             "POST /v1/hugs/get_by_id",
             "POST /v1/hugs/get_events",
+            "POST /v1/hugs/reply",
+            "POST /v1/hugs/update",
             "POST /v1/runs/append_logs",
             "POST /v1/runs/claim",
             "POST /v1/runs/complete",

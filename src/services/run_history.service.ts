@@ -2,7 +2,7 @@
  * Run history — the lifecycle of one run as people see it: started, resumed
  * (and by whom), failed, completed … The run's own record
  * (`cliq.run_history`), written by the run's operations as they happen
- * (PLAN-resources-not-events.md step 4), and returned by `runs/get_by_id`
+ * (PLAN-resources-not-events.md steps 4–5), and returned by `runs/get_by_id`
  * with `with_history: true`. The `run.*` events are emitted after, for rules;
  * nothing here reads them.
  *
@@ -13,7 +13,7 @@
  */
 import { Op, QueryTypes, type Sequelize } from 'sequelize';
 import { get_sequelize } from '../db/sequelize.js';
-import { HubEvent, Run, User } from '../models/index.js';
+import { Run, User } from '../models/index.js';
 import { EventSubmitService } from './events_service.js';
 import { get_logger } from '../lib/log.js';
 
@@ -37,9 +37,8 @@ export interface RunHistoryEntry {
 }
 
 /**
- * One time a gate (or a person through a Hug gate) sent a phase back for rework. cliqd reports it as
- * the reworked phase's `phase.started`, whose payload carries `routed_by`, `route_reason`, `iteration`
- * and `max_iterations` (cliq daemon `run_executor.ts` `_rework_phase`).
+ * One time a gate (or a person through a Hug gate) sent a phase back for rework. cliqd reports it with the phase's
+ * status (`runs/update_status`, `sent_back`); it is kept in the run's history (`phase.sent_back` rows).
  */
 export interface RunRouteBack {
     /** Unix ms. */
@@ -54,6 +53,9 @@ export interface RunRouteBack {
     iteration: number | null;
     max_iterations: number | null;
 }
+
+/** A send-back row in the run's history (not a lifecycle entry). */
+const SENT_BACK = 'phase.sent_back';
 
 /** Cap per run: history is for people, not an audit export. */
 const MAX_ENTRIES = 200;
@@ -88,12 +90,20 @@ export class RunHistoryService {
      * Records one entry of a run's history — part of the operation that changed the run, not an event. Best effort: a
      * run never fails over its history (logged).
      */
-    static async record(run_id: string, entry: { type: RunHistoryEntry['type']; phase?: string | null; from_phase?: string | null; error?: string | null; actor_id?: string | null; at?: number }): Promise<void> {
+    static async record(run_id: string, entry: {
+        type: RunHistoryEntry['type'] | typeof SENT_BACK; phase?: string | null; from_phase?: string | null; error?: string | null; actor_id?: string | null; at?: number;
+        routed_by?: string | null; route_reason?: string | null; iteration?: number | null; max_iterations?: number | null;
+    }): Promise<void> {
         try {
             await get_sequelize().query(
-                `INSERT INTO cliq.run_history (run_id, type, at, phase, from_phase, error, actor_id)
-                 SELECT :run_id, :type, :at, :phase, :from_phase, :error, :actor_id WHERE EXISTS (SELECT 1 FROM cliq.team_runs WHERE run_id = :run_id)`,
-                { replacements: { run_id, type: entry.type, at: entry.at ?? Date.now(), phase: entry.phase ?? null, from_phase: entry.from_phase ?? null, error: entry.error ?? null, actor_id: entry.actor_id ?? null } },
+                `INSERT INTO cliq.run_history (run_id, type, at, phase, from_phase, error, actor_id, routed_by, route_reason, iteration, max_iterations)
+                 SELECT :run_id, :type, :at, :phase, :from_phase, :error, :actor_id, :routed_by, :route_reason, :iteration, :max_iterations
+                  WHERE EXISTS (SELECT 1 FROM cliq.team_runs WHERE run_id = :run_id)`,
+                { replacements: {
+                    run_id, type: entry.type, at: entry.at ?? Date.now(), phase: entry.phase ?? null, from_phase: entry.from_phase ?? null, error: entry.error ?? null,
+                    actor_id: entry.actor_id ?? null, routed_by: entry.routed_by ?? null, route_reason: entry.route_reason ?? null,
+                    iteration: entry.iteration ?? null, max_iterations: entry.max_iterations ?? null,
+                } },
             );
         } catch (err) {
             log.warn('run_history_record_failed', { run_id, type: entry.type, error: (err as Error).message });
@@ -103,8 +113,8 @@ export class RunHistoryService {
     /** The run's history, oldest first, with the people behind resume requests. */
     static async history(run_id: string): Promise<RunHistoryEntry[]> {
         const rows = (await get_sequelize().query<{ type: RunHistoryEntry['type']; at: number | string; phase: string | null; from_phase: string | null; error: string | null; actor_id: string | null }>(
-            `SELECT type, at, phase, from_phase, error, actor_id FROM cliq.run_history WHERE run_id = :run_id ORDER BY at ASC, id ASC LIMIT :limit`,
-            { replacements: { run_id, limit: MAX_ENTRIES }, type: QueryTypes.SELECT },
+            `SELECT type, at, phase, from_phase, error, actor_id FROM cliq.run_history WHERE run_id = :run_id AND type IN (:types) ORDER BY at ASC, id ASC LIMIT :limit`,
+            { replacements: { run_id, types: [...RUN_HISTORY_TYPES], limit: MAX_ENTRIES }, type: QueryTypes.SELECT },
         )).map((r) => ({
             type: r.type,
             created_at: r.at,
@@ -136,36 +146,23 @@ export class RunHistoryService {
     }
 
     /**
-     * The run's send-backs, oldest first: routed `phase.started` events only (the payload names the
-     * gate). Read apart from {@link history} so a run with many phases can't push its lifecycle
-     * entries past the cap.
+     * The run's send-backs, oldest first. Read apart from {@link history} so a run with many phases can't push its
+     * lifecycle entries past the cap.
      */
     static async route_backs(run_id: string): Promise<RunRouteBack[]> {
-        const rows = await HubEvent.findAll({
-            where: { run_id, type: 'phase.started', payload_json: { [Op.like]: '%"routed_by"%' } },
-            attributes: ['created_at', 'phase', 'payload_json'],
-            order: [['created_at', 'ASC']],
-            limit: MAX_ENTRIES,
-            raw: true,
-        }) as unknown as Array<{ created_at: number | string; phase: string | null; payload_json: string | null }>;
-
-        const out: RunRouteBack[] = [];
-        for (const r of rows) {
-            let payload: Record<string, unknown> = {};
-            try { payload = r.payload_json ? JSON.parse(r.payload_json) as Record<string, unknown> : {}; } catch { continue; }
-            const routed_by = typeof payload.routed_by === 'string' && payload.routed_by ? payload.routed_by : null;
-            if (!routed_by) continue;
-            const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
-            out.push({
-                at: Number(r.created_at),
-                phase: r.phase || null,
-                routed_by,
-                reason: typeof payload.route_reason === 'string' && payload.route_reason ? payload.route_reason : null,
-                iteration: num(payload.iteration),
-                max_iterations: num(payload.max_iterations),
-            });
-        }
-        return out;
+        const rows = await get_sequelize().query<{ at: number | string; phase: string | null; routed_by: string; route_reason: string | null; iteration: number | null; max_iterations: number | null }>(
+            `SELECT at, phase, routed_by, route_reason, iteration, max_iterations FROM cliq.run_history
+              WHERE run_id = :run_id AND type = :type AND routed_by IS NOT NULL ORDER BY at ASC, id ASC LIMIT :limit`,
+            { replacements: { run_id, type: SENT_BACK, limit: MAX_ENTRIES }, type: QueryTypes.SELECT },
+        );
+        return rows.map((r) => ({
+            at: Number(r.at),
+            phase: r.phase || null,
+            routed_by: r.routed_by,
+            reason: r.route_reason || null,
+            iteration: r.iteration ?? null,
+            max_iterations: r.max_iterations ?? null,
+        }));
     }
 }
 
@@ -190,6 +187,19 @@ export async function migrate_run_history(sequelize: Sequelize): Promise<void> {
         )
     `);
     await sequelize.query('CREATE INDEX IF NOT EXISTS run_history_run_at ON cliq.run_history (run_id, at)');
+    // Send-backs (step 5): who sent a phase back, why, and which rework it was.
+    const [cols] = await sequelize.query<{ present: boolean }>(
+        `SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'cliq' AND table_name = 'run_history' AND column_name = 'routed_by') AS present`,
+        { type: QueryTypes.SELECT },
+    );
+    await sequelize.query(`
+        ALTER TABLE cliq.run_history
+            ADD COLUMN IF NOT EXISTS routed_by TEXT,
+            ADD COLUMN IF NOT EXISTS route_reason TEXT,
+            ADD COLUMN IF NOT EXISTS iteration INTEGER,
+            ADD COLUMN IF NOT EXISTS max_iterations INTEGER
+    `);
+    if (!cols?.present) await backfill_send_backs(sequelize);
     if (existing?.present) return;
     // First time: what the event log holds of each run's lifecycle, in batches (a payload that isn't JSON just has no fields).
     let after = { at: -1, id: '' };
@@ -212,6 +222,37 @@ export async function migrate_run_history(sequelize: Sequelize): Promise<void> {
             `INSERT INTO cliq.run_history (run_id, type, at, phase, from_phase, error, actor_id) VALUES ${values.map((_, i) => `(:r${i}, :t${i}, :a${i}, :p${i}, :f${i}, :e${i}, :u${i})`).join(', ')}`,
             { replacements: Object.assign({}, ...values.map((v, i) => ({ [`r${i}`]: v.run_id, [`t${i}`]: v.type, [`a${i}`]: v.at, [`p${i}`]: v.phase, [`f${i}`]: v.from_phase, [`e${i}`]: v.error, [`u${i}`]: v.actor_id }))) },
         );
+        const last = rows[rows.length - 1]!;
+        after = { at: Number(last.created_at), id: String(last.id) };
+    }
+}
+
+/** Once: the send-backs the event log holds (routed `phase.started`), so no run loses them. */
+async function backfill_send_backs(sequelize: Sequelize): Promise<void> {
+    let after = { at: -1, id: '' };
+    for (;;) {
+        const rows = await sequelize.query<{ id: string; run_id: string; created_at: number | string; phase: string | null; payload_json: string | null }>(
+            `SELECT e.id, e.run_id, e.created_at, e.phase, e.payload_json
+               FROM cliq.events e JOIN cliq.team_runs r ON r.run_id = e.run_id
+              WHERE e.type = 'phase.started' AND e.payload_json LIKE '%"routed_by"%' AND (e.created_at, e.id::text) > (:at, :id)
+              ORDER BY e.created_at, e.id::text LIMIT 2000`,
+            { replacements: { at: after.at, id: after.id }, type: QueryTypes.SELECT },
+        );
+        if (!rows.length) break;
+        const values = rows.flatMap((r) => {
+            let p: Record<string, unknown> = {};
+            try { p = r.payload_json ? JSON.parse(r.payload_json) as Record<string, unknown> : {}; } catch { return []; }
+            if (typeof p.routed_by !== 'string' || !p.routed_by) return [];
+            const num = (v: unknown) => (typeof v === 'number' && Number.isInteger(v) ? v : null);
+            return [{ run_id: r.run_id, at: Number(r.created_at), phase: r.phase ?? null, by: p.routed_by,
+                reason: typeof p.route_reason === 'string' && p.route_reason ? p.route_reason : null, it: num(p.iteration), max: num(p.max_iterations) }];
+        });
+        if (values.length) {
+            await sequelize.query(
+                `INSERT INTO cliq.run_history (run_id, type, at, phase, routed_by, route_reason, iteration, max_iterations) VALUES ${values.map((_, i) => `(:r${i}, '${SENT_BACK}', :a${i}, :p${i}, :b${i}, :w${i}, :i${i}, :m${i})`).join(', ')}`,
+                { replacements: Object.assign({}, ...values.map((v, i) => ({ [`r${i}`]: v.run_id, [`a${i}`]: v.at, [`p${i}`]: v.phase, [`b${i}`]: v.by, [`w${i}`]: v.reason, [`i${i}`]: v.it, [`m${i}`]: v.max }))) },
+            );
+        }
         const last = rows[rows.length - 1]!;
         after = { at: Number(last.created_at), id: String(last.id) };
     }

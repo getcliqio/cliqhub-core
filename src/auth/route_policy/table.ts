@@ -210,6 +210,8 @@ export const ROUTE_POLICY: Record<string, Policy> = {
     // ── Hugs (PLAN-hug-requests §6.3) ───────────────────────────────
     'POST /v1/hugs/create': realm(REALM, null, { daemon: 'write', handler: 'run in the realm; daemon of the realm' }),
     'POST /v1/hugs/close': record('hug', 'body.hug_id', null, { daemon: 'write' }),
+    'POST /v1/hugs/update': record('hug', 'body.hug_id', null, { daemon: 'write' }),
+    'POST /v1/hugs/reply': record('hug', 'body.hug_id', null, { daemon: 'write' }),
     'POST /v1/hugs/get_events': daemon_only('own Hugs only (daemon_id of the token realm)'),
     'POST /v1/hugs/get_by_id': record('hug', 'body.hug_id', 'view', { perm: 'runs.view', daemon: 'read' }),
     'POST /v1/hugs/create_sign_in_link': signed_in({ handler: 'a person only: the Hug (runs.view on its realm) or the org (active member); PLAN-gethugs-step7-sign-in.md' }),

@@ -292,6 +292,13 @@ export const RunsUpdateStatusInput = z.object({
         error: z.string().nullable().optional(),
         dispatched_at: z.number().nullable().optional(),
         started_at: z.number().nullable().optional(),
+        /** A gate (or a person through a Hug gate) sent this phase back for rework; recorded in the run's history. */
+        sent_back: z.object({
+            by: z.string().min(1),
+            reason: z.string().nullable().optional(),
+            iteration: z.number().int().nullable().optional(),
+            max_iterations: z.number().int().nullable().optional(),
+        }).optional(),
     })).min(1),
 });
 export type RunsUpdateStatusInput = z.infer<typeof RunsUpdateStatusInput>;

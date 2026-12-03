@@ -220,6 +220,57 @@ describe.skipIf(!has_postgres)('RunService lifecycle events', () => {
         expect(evs.filter((e) => e.type === 'phase.resumed')).toHaveLength(1);
     });
 
+    it('a phase reported awaiting_input parks the run; runs/resume runs it; activity changes neither (step 5)', async () => {
+        const run_id = await RunService.create(workspace_id, team_id, { realm_id, daemon_id, run_name: 'lc-await-status' });
+        await RunService.set_current_pid(run_id, 12345, 'plan');
+        const state = async () => (await Run.findByPk(run_id, { raw: true }))!.state;
+
+        // Activity alone: nothing happens to the run.
+        await RunService.ingest_events(run_id, daemon_id, realm_id, [{ event_type: 'phase.waiting', phase: 'plan', created_at: Date.now() }]);
+        expect(await state()).toBe('running');
+
+        await RunService.update_phases_status(run_id, [{ phase: 'plan', status: 'awaiting_input' }]);
+        expect(await state()).toBe('awaiting_input');
+        await RunService.ingest_events(run_id, daemon_id, realm_id, [{ event_type: 'phase.resumed', phase: 'plan', created_at: Date.now() }]);
+        expect(await state()).toBe('awaiting_input');
+        await RunService.resume(run_id);
+        expect(await state()).toBe('running');
+    });
+
+    it('a send-back reported with the phase status is in the run’s history, with the event log empty (step 5)', async () => {
+        const run_id = await RunService.create(workspace_id, team_id, { realm_id, daemon_id, run_name: 'lc-sent-back' });
+        await RunService.update_phases_status(run_id, [{ phase: 'build', status: 'ready', sent_back: { by: 'review', reason: 'Totals off by one.', iteration: 1, max_iterations: 3 } }]);
+        await HubEvent.destroy({ where: { run_id } });
+        const { RunHistoryService } = await import('../../src/services/run_history.service.js');
+        expect(await RunHistoryService.route_backs(run_id)).toEqual([
+            expect.objectContaining({ phase: 'build', routed_by: 'review', reason: 'Totals off by one.', iteration: 1, max_iterations: 3 }),
+        ]);
+        // Send-backs aren't lifecycle entries.
+        expect((await RunHistoryService.history(run_id)).map((e) => e.type)).toEqual(['run.started']);
+    });
+
+    it('the daemon’s heartbeat renews its live runs’ leases; activity does not (step 6)', async () => {
+        const live = await RunService.create(workspace_id, team_id, { realm_id, daemon_id, run_name: 'lc-lease-live' });
+        const waiting = await RunService.create(workspace_id, team_id, { realm_id, daemon_id, run_name: 'lc-lease-wait' });
+        const ended = await RunService.create(workspace_id, team_id, { realm_id, daemon_id, run_name: 'lc-lease-ended' });
+        await RunService.set_awaiting_input(waiting);
+        await RunService.complete(ended, 'completed');
+        await Run.update({ lease_expires_at: 1 }, { where: { run_id: [live, waiting] } });
+        const lease = async (id: string) => Number((await Run.findByPk(id, { raw: true }))!.lease_expires_at ?? 0);
+
+        // Activity keeps nothing alive.
+        await RunService.ingest_events(live, daemon_id, realm_id, [{ event_type: 'phase.log', phase: 'plan', created_at: Date.now() }]);
+        expect(await lease(live)).toBe(1);
+
+        // Another daemon can't renew them; an ended run isn't renewed.
+        expect(await RunService.renew_leases('other-daemon', [live, waiting])).toBe(0);
+        expect(await lease(live)).toBe(1);
+        expect(await RunService.renew_leases(daemon_id, [live, waiting, ended, live])).toBe(2);
+        expect(await lease(live)).toBeGreaterThan(Date.now());
+        expect(await lease(waiting)).toBeGreaterThan(Date.now());
+        expect((await Run.findByPk(ended, { raw: true }))!.lease_expires_at ?? null).toBeNull();
+    });
+
     it('skips emit when run has no realm_id (nothing to route to)', async () => {
         const run_id = await RunService.create(workspace_id, team_id, {
             daemon_id, run_name: 'lc-no-realm',

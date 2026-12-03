@@ -138,6 +138,36 @@ export const HugsCloseInput = z.object({
 });
 export type HugsCloseInput = z.infer<typeof HugsCloseInput>;
 
+/** POST /v1/hugs/update — the requester changes its open Hug. Today: its status line (`progress`; null clears it). */
+export const HugsUpdateInput = z.object({
+    hug_id: z.string().min(1),
+    /** The daemon changing it — must be the one that opened it. */
+    daemon_id: z.string().min(1),
+    progress: z.string().max(2_000).nullable(),
+}).strict();
+export type HugsUpdateInput = z.infer<typeof HugsUpdateInput>;
+
+/**
+ * POST /v1/hugs/reply — the HUG Assistant's reply to a person, whole or in pieces, passed to getHugs (`hugs/reply`).
+ * `key` is the daemon's id for the reply, the same for all its pieces; `end` finishes it.
+ */
+export const HugsReplyInput = z.object({
+    hug_id: z.string().min(1),
+    /** The daemon replying — must be the one that opened the Hug. */
+    daemon_id: z.string().min(1),
+    thread_id: z.string().min(1).max(128),
+    key: z.string().min(1).max(128),
+    text: z.string().max(100_000).optional(),
+    steps: z.array(z.object({
+        tool: z.string().min(1).max(200),
+        input_summary: z.string().max(2_000).optional(),
+        ok: z.boolean(),
+        result_bytes: z.number().int().nonnegative().optional(),
+    })).max(200).optional(),
+    end: z.enum(['done', 'cut_off', 'unavailable']).optional(),
+}).strict();
+export type HugsReplyInput = z.infer<typeof HugsReplyInput>;
+
 /** POST /v1/hugs/get_events — cliqd catches up on its Hugs' events (§9.4). */
 export const HugsGetEventsInput = z.object({
     daemon_id: z.string().min(1),

@@ -14,6 +14,7 @@
 import { BaseController } from './base_controller.js';
 import { ApiError } from '../lib/api_error.js';
 import { HugsService } from '../services/hugs.service.js';
+import { assistant_reply } from '../services/gethugs_assistant.js';
 import { gethugs_sign_in_link } from '../services/gethugs_sign_in.js';
 import { gethugs_unanswered } from '../services/gethugs_unanswered.js';
 import { RealmService } from '../services/realm.service.js';
@@ -21,6 +22,8 @@ import { Run } from '../models/index.js';
 import type { FlatApiOkResponse, FlatApiRequest } from '../types/api_response.js';
 import {
     HugsCloseInput,
+    HugsReplyInput,
+    HugsUpdateInput,
     HugsCreateInput,
     HugsCreateSignInLinkInput,
     HugsGetByIdInput,
@@ -75,6 +78,34 @@ export class HugsController extends BaseController {
         await RealmService.assert_daemon_in_realm(req.auth.realm_id, body.daemon_id);
         const data = await HugsService.close(body);
         res.json({ ok: true, data });
+    }
+
+    /**
+     * POST /v1/hugs/update — the requester changes its open Hug (its status line). Same daemon checks as close.
+     *
+     * @param req - Body: {@link HugsUpdateInput}
+     * @param res - `{ ok: true, data: { status } }`
+     */
+    async update(req: FlatApiRequest<HugsUpdateInput, HugsFields>, res: FlatApiOkResponse<HugsFields>): Promise<void> {
+        const body = this.parse_body(HugsUpdateInput, req);
+        if (!req.auth?.realm_id) throw ApiError.forbidden('Daemon token has no realm');
+        await RealmService.assert_daemon_in_realm(req.auth.realm_id, body.daemon_id);
+        const data = await HugsService.update(body);
+        res.json({ ok: true, data });
+    }
+
+    /**
+     * POST /v1/hugs/reply — the HUG Assistant's reply to a person on the Hug, passed to getHugs. Same daemon checks as close.
+     *
+     * @param req - Body: {@link HugsReplyInput}
+     * @param res - `{ ok: true, data: { sent: true } }`
+     */
+    async reply(req: FlatApiRequest<HugsReplyInput, HugsFields>, res: FlatApiOkResponse<HugsFields>): Promise<void> {
+        const body = this.parse_body(HugsReplyInput, req);
+        if (!req.auth?.realm_id) throw ApiError.forbidden('Daemon token has no realm');
+        await RealmService.assert_daemon_in_realm(req.auth.realm_id, body.daemon_id);
+        await assistant_reply(body);
+        res.json({ ok: true, data: { sent: true } });
     }
 
     /**

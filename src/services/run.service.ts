@@ -311,10 +311,9 @@ const MAX_LOG_SIZE_BYTES = 10 * 1024 * 1024;
 /**
  * Default action lease for running runs (24h). Env: RUN_LEASE_TTL_MS
  *
- * The lease is refreshed on every event batch (see ingest_events → touch_lease),
- * and a run whose daemon stops heartbeating is reaped separately ("daemon
- * unresponsive"), so this TTL only bounds a run that is silent while its daemon
- * is alive — e.g. a parent waiting on a child team, or a long CPU/IO step.
+ * The lease is renewed by its phases' status changes and by its daemon's heartbeat, which names the runs it is still
+ * running ({@link RunService.renew_leases}; never by activity). A run whose daemon stops heartbeating is reaped
+ * separately ("daemon unresponsive"), so this TTL only bounds a run its daemon no longer reports — e.g. one it lost.
  * 60 min crashed parser-pipeline runs whose review child waited on a Hug.
  */
 const RUN_LEASE_TTL_MS = parseInt(process.env.RUN_LEASE_TTL_MS ?? String(24 * 60 * 60 * 1000), 10);
@@ -1189,6 +1188,22 @@ export class RunService {
         await this._lifecycle(run_id, 'run.started');
         log.info('run_created', { run_id, team_id, workspace_id });
         return run_id;
+    }
+
+    /**
+     * A daemon's heartbeat names the runs it is still running: their leases are renewed — a running run's for the
+     * running lease, a waiting one's for the waiting lease. Only that daemon's live runs; others are ignored. One
+     * UPDATE. A parent run is renewed by its own daemon's heartbeat, as it is still running there.
+     */
+    static async renew_leases(daemon_id: string, run_ids: readonly string[]): Promise<number> {
+        if (!run_ids.length) return 0;
+        const [, meta] = await get_sequelize().query(
+            `UPDATE cliq."team_runs"
+                SET "lease_expires_at" = CASE "state" WHEN 'awaiting_input' THEN :awaiting ELSE :running END
+              WHERE "run_id" IN (:run_ids) AND "daemon_id" = :daemon_id AND "state" IN ('running', 'awaiting_input')`,
+            { replacements: { run_ids: [...new Set(run_ids)], daemon_id, running: lease_deadline('running'), awaiting: lease_deadline('awaiting_input') } },
+        );
+        return Number((meta as { rowCount?: number } | undefined)?.rowCount ?? 0);
     }
 
     /** Extend the Hub action lease (progress ack). No-op if run missing/terminal. */
@@ -2158,12 +2173,24 @@ export class RunService {
             error?: string | null;
             dispatched_at?: number | null;
             started_at?: number | null;
+            sent_back?: { by: string; reason?: string | null; iteration?: number | null; max_iterations?: number | null };
         }>,
     ): Promise<void> {
         log.debug('update_phases_status', { run_id, count: phases.length });
         for (const p of phases) {
-            const { phase, status, ...extra } = p;
+            const { phase, status, sent_back, ...extra } = p;
             await this.update_phase_status(run_id, phase, status, extra);
+            // A gate's send-back is part of the run's history (PLAN-resources-not-events.md step 5).
+            if (sent_back) {
+                const { RunHistoryService } = await import('./run_history.service.js');
+                await RunHistoryService.record(run_id, {
+                    type: 'phase.sent_back', phase, routed_by: sent_back.by, route_reason: sent_back.reason ?? null,
+                    iteration: sent_back.iteration ?? null, max_iterations: sent_back.max_iterations ?? null,
+                });
+            }
+            // A phase waiting for people parks the run (its own state, not inferred from activity). The daemon resumes
+            // it with `runs/resume`.
+            if (status === 'awaiting_input') await this.set_awaiting_input(run_id);
         }
     }
 
@@ -2485,11 +2512,6 @@ export class RunService {
         }>,
     ): Promise<{ count: number; ids: string[] }> {
         log.debug('ingest_events', { run_id, daemon_id, count: events.length });
-        // The Hug Assistant's reply pieces go to getHugs and are never stored here (PLAN-cliq-hug-assistant.md).
-        if (events.some((e) => e.event_type === 'hug.assistant_reply')) {
-            const { assistant_replies } = await import('./gethugs_assistant.js');
-            events = await assistant_replies(run_id, daemon_id, events);
-        }
         if (events.length === 0) return { count: 0, ids: [] };
 
         const sq = get_sequelize();
@@ -2545,53 +2567,9 @@ export class RunService {
             });
         }
 
-        // Event batch = liveness signal from the daemon. Refresh the
-        // Hub action lease so long-running phases (30+ min LLM/parsing
-        // work) don't get force-crashed by the run_reaper while the
-        // daemon is happily streaming activity. Without this, only
-        // phase-status transitions renew the lease, and any phase that
-        // stays in `running` past RUN_LEASE_TTL_MS gets reaped even
-        // though the daemon is still working.
-        //
-        // Cheap: single UPDATE with an indexed WHERE, gated to
-        // running/awaiting_input rows only (no-op on terminal runs).
-        await this.touch_lease(run_id, 'running').catch(() => {
-            // Never fail an event ingest because of the lease refresh.
-        });
-
-        // Durable run-state side effects (replaces POST set_awaiting_input).
-        // Idempotent: each helper only transitions when state actually changes.
-        const types = new Set(events.map((e) => e.event_type));
-        // A phase waiting on open Hugs parks the run; resuming it runs again (PLAN-hug-requests §15).
-        if (types.has('phase.waiting')) {
-            await this.set_awaiting_input(run_id).catch(() => {});
-        }
-        if (types.has('phase.resumed')) {
-            await this.resume(run_id).catch(() => {});
-        }
-        // A Hug's status line (PLAN-hug-widgets §6.1): the latest per Hug in this batch, written onto the Hug.
-        if (types.has('hug.progress')) await this._hug_progress(run_id, daemon_id, events);
-
+        // Activity is only activity: it changes no run or Hug, and doesn't keep the run alive — the daemon's heartbeat
+        // does (PLAN-resources-not-events.md steps 5–6).
         return { count: events.length, ids };
-    }
-
-    /** `hug.progress` events: each Hug's latest line goes onto it (best effort — the line is informational). */
-    private static async _hug_progress(run_id: string, daemon_id: string | null, events: ReadonlyArray<{ event_type: string; payload_json?: string | null }>): Promise<void> {
-        const latest = new Map<string, string | null>();
-        for (const e of events) {
-            if (e.event_type !== 'hug.progress' || !e.payload_json) continue;
-            try {
-                const p = JSON.parse(e.payload_json) as { hug_id?: unknown; progress?: unknown };
-                if (typeof p.hug_id === 'string') latest.set(p.hug_id, typeof p.progress === 'string' ? p.progress : null);
-            } catch {
-                // A malformed payload: nothing to show for it.
-            }
-        }
-        const { HugsService } = await import('./hugs.service.js');
-        for (const [hug_id, progress] of latest) {
-            await HugsService.set_progress(run_id, daemon_id, hug_id, progress)
-                .catch((err: unknown) => log.warn('hug_progress_failed', { run_id, hug_id, error: err instanceof Error ? err.message : String(err) }));
-        }
     }
 
     /**

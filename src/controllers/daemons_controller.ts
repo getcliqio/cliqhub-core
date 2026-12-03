@@ -9,6 +9,7 @@
 import type { Request, Response } from 'express';
 import { BaseController } from './base_controller.js';
 import { DaemonService } from '../services/daemon.service.js';
+import { RunService } from '../services/run.service.js';
 import { RealmService } from '../services/realm.service.js';
 import { EnrollGrant } from '../lib/enroll_grant.js';
 import { assert_access, assert_realm_domain } from '../auth/assert_grant.js';
@@ -110,7 +111,7 @@ export class DaemonController extends BaseController {
             // Route policy: daemon token only.
             assert_access(req.auth, 'daemons', 'write');
 
-            const { daemon_id } = this.parse_body(DaemonHeartbeatInput, req);
+            const { daemon_id, runs } = this.parse_body(DaemonHeartbeatInput, req);
             const realm_id = req.auth!.realm_id;
             if (!realm_id) {
                 res.status(403).json({ ok: false, error: 'Daemon token has no primary realm', code: 'forbidden' } as never);
@@ -119,9 +120,11 @@ export class DaemonController extends BaseController {
             assert_realm_domain(req.auth!, realm_id);
             await RealmService.assert_daemon_in_realm(realm_id, daemon_id);
             await DaemonService.heartbeat(daemon_id);
+            // The daemon says which of its runs are still going: that, not their activity, keeps them alive
+            // (PLAN-resources-not-events.md step 6).
+            if (runs?.length) await RunService.renew_leases(daemon_id, runs);
 
-            // Heartbeat is pure liveness — team roster sync is handled by
-            // the outbox protocol. No state payload processed here.
+            // Team roster sync is handled by the outbox protocol.
             res.json({ ok: true });
         } catch (err) {
             if (respond_hub_error(err, res)) return;

@@ -244,6 +244,8 @@ const MATRIX: Record<string, Row> = {
     // hugs
     'POST /v1/hugs/create': { expect: A1_DAEMON_WRITE },
     'POST /v1/hugs/close': { expect: A1_DAEMON_WRITE },
+    'POST /v1/hugs/update': { expect: A1_DAEMON_WRITE },
+    'POST /v1/hugs/reply': { expect: A1_DAEMON_WRITE },
     'POST /v1/hugs/get_events': { expect: DAEMON_ONLY },
     'POST /v1/hugs/get_by_id': { expect: '1YYYYY44Y4Y' },
     'POST /v1/hugs/create_sign_in_link': { expect: SIGNED_IN }, // the handler checks the Hug (runs.view) or the org (member)

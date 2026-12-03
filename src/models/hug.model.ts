@@ -60,7 +60,7 @@ export class Hug extends BaseModel {
     declare hug_sha256: string | null;
     /** The Hug in plain text. */
     declare summary: string | null;
-    /** The requester's latest status line while open (`hug.progress` activity) — informational. */
+    /** The requester's latest status line while open (`hugs/update`) — informational. */
     declare progress: string | null;
     /** The hug's params (checked by its definition; never read by Core). */
     declare params: Record<string, unknown>;

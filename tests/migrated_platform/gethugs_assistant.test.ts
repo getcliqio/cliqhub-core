@@ -15,12 +15,11 @@ import { seed_default_roles_for_org } from '../../src/models/migrations/migrate_
 import { gethugs_partner } from '../../src/services/gethugs.service.js';
 import { reset_gethugs_builtins } from '../../src/services/gethugs_hugs.js';
 import { gethugs_reconcile } from '../../src/services/gethugs_reconcile.js';
-import { assistant_replies, gethugs_assistant_message } from '../../src/services/gethugs_assistant.js';
+import { assistant_reply, gethugs_assistant_message } from '../../src/services/gethugs_assistant.js';
 import { update_hug_assistant } from '../../src/services/hug_assistant_setting.js';
 import { HugsService } from '../../src/services/hugs.service.js';
 import { NotificationService } from '../../src/services/notification.service.js';
 import { RealmService } from '../../src/services/realm.service.js';
-import { RunService } from '../../src/services/run.service.js';
 
 const has_postgres = await postgres_reachable();
 const uid = () => `ga${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
@@ -149,24 +148,19 @@ describe.skipIf(!has_postgres)('the Hug Assistant through CliqHub', () => {
         expect(fake.replies).toEqual([expect.objectContaining({ hug_id: hug.gethugs_id, thread_id: cat.id, text: 'You can’t ask about this run.', end: 'done' })]);
     });
 
-    it('the daemon’s reply pieces go to getHugs in order as one reply, are never stored as run events, and only from the daemon that asked', async () => {
+    it('hugs/reply: the daemon’s pieces go to getHugs in order as one reply, only from the daemon that asked', async () => {
         await turn_on();
         const run_id = `run-${uid()}`;
         const made = await open(run_id);
         const hug = (await Hug.findByPk(made.hug_id))!;
-        const piece = (p: Record<string, unknown>) => ({ event_type: 'hug.assistant_reply', payload_json: JSON.stringify({ hug_id: hug.id, thread_id: 'usr_bob', key: 'r1', ...p }), created_at: Date.now() });
-        // Other events pass through to be stored as usual; the pieces don't.
-        const other = { event_type: 'phase.log', payload_json: JSON.stringify({ line: 'still running' }), created_at: Date.now() };
-        expect(await assistant_replies(run_id, 'daemon-1', [piece({ text: 'It failed ', steps: [{ tool: 'get_logs', input_summary: 'review', ok: true }] }), other])).toEqual([other]);
-        const r = await RunService.ingest_events(run_id, 'daemon-1', hug.realm_id, [piece({ text: 'on a lint error.', end: 'done' })]);
-        expect(r.count).toBe(0); // nothing stored
+        const piece = (p: Record<string, unknown>) => ({ hug_id: hug.id, daemon_id: 'daemon-1', thread_id: 'usr_bob', key: 'r1', ...p });
+        await assistant_reply(piece({ text: 'It failed ', steps: [{ tool: 'get_logs', input_summary: 'review', ok: true }] }));
+        await assistant_reply(piece({ text: 'on a lint error.', end: 'done' }));
         expect(fake.replies.map((x) => [x.text, x.first, x.end])).toEqual([['It failed ', true, null], ['on a lint error.', false, 'done']]);
         expect(new Set(fake.replies.map((x) => x.reply_id)).size).toBe(1);
-        const stored = await get_sequelize().query(`SELECT payload_json FROM cliq.team_run_events WHERE run_id = :run_id`, { replacements: { run_id }, type: 'SELECT' as never });
-        expect(JSON.stringify(stored)).not.toContain('lint error');
 
         // Another daemon can't reply on this Hug.
-        await RunService.ingest_events(run_id, 'daemon-2', hug.realm_id, [piece({ key: 'r2', text: 'Not mine', end: 'done' })]);
+        await expect(assistant_reply(piece({ daemon_id: 'daemon-2', key: 'r2', text: 'Not mine', end: 'done' }))).rejects.toMatchObject({ status_code: 403 });
         expect(fake.replies).toHaveLength(2);
     });
 });

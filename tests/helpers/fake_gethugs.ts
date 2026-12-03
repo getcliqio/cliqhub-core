@@ -23,7 +23,7 @@ class Refused extends Error {
 }
 
 export class FakeGethugs {
-    /** The HUG Assistant's reply pieces sent (`hugs/send_reply`). */
+    /** The HUG Assistant's reply pieces sent (`hugs/reply`). */
     replies: Array<{ hug_id: string; thread_id: string; reply_id: string; text: string; steps: unknown[]; end: string | null; first: boolean }> = [];
     orgs: Org[] = [];
     users: User[] = [];
@@ -294,7 +294,7 @@ export class FakeGethugs {
                 const items = list.slice(0, b.limit ?? 50).map((h) => ({ id: h.id, title: h.title, workspace_id: h.workspace_id, status: h.status, created_at: h.created_at ?? 0, expires_at: h.expires_at }));
                 return { items, next_cursor: null, ...(b.with_total ? { total: list.length } : {}) };
             }
-            case 'hugs/send_reply': {
+            case 'hugs/reply': {
                 // The HUG Assistant: a reply piece, recorded as sent; the first piece of a reply gets an id.
                 const h = this.hugs.find((x) => x.id === b.hug_id && x.workspace_id === b.workspace_id);
                 if (!h) throw new Refused(404, 'not_found', 'Hug not found');

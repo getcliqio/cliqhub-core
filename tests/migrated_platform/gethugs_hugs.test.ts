@@ -693,13 +693,15 @@ describe.skipIf(!has_postgres)('asking through getHugs', () => {
             expect((await Hug.findByPk(hug_id, { raw: true }))!).toMatchObject({ status: 'closed', outcome: 'approved' });
         });
 
-        it('progress goes to getHugs', async () => {
-            const run_id = `run-${uid()}`;
-            const { hug_id } = await open({}, { run_id });
-            await HugsService.set_progress(run_id, 'daemon-1', hug_id, '  2 of 3   answered ');
+        it('hugs/update: the status line goes to getHugs; only the daemon that opened it; an ended Hug is left alone', async () => {
+            const { hug_id } = await open();
+            expect(await HugsService.update({ hug_id, daemon_id: 'daemon-1', progress: '  2 of 3   answered ' })).toEqual({ status: 'open' });
             expect(fake.hugs[0]!.progress).toBe('2 of 3 answered');
-            // Not the daemon that opened it: ignored, as today.
-            await HugsService.set_progress(run_id, 'other', hug_id, 'nope');
+            expect((await Hug.findByPk(hug_id, { raw: true }))!.progress).toBe('2 of 3 answered');
+            await expect(HugsService.update({ hug_id, daemon_id: 'other', progress: 'nope' })).rejects.toMatchObject({ status_code: 403 });
+            await expect(HugsService.update({ hug_id: 'nope', daemon_id: 'daemon-1', progress: 'x' })).rejects.toMatchObject({ status_code: 404 });
+            await HugsService.close({ hug_id, outcome: 'approved', daemon_id: 'daemon-1' });
+            expect(await HugsService.update({ hug_id, daemon_id: 'daemon-1', progress: 'late' })).toEqual({ status: 'closed' });
             expect(fake.hugs[0]!.progress).toBe('2 of 3 answered');
         });
 

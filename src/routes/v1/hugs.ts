@@ -3,6 +3,8 @@
  *
  * POST /v1/hugs/create      (cliqd; dedup by tx_id)
  * POST /v1/hugs/close       (cliqd)
+ * POST /v1/hugs/update      (cliqd; its Hug's status line)
+ * POST /v1/hugs/reply       (cliqd; the HUG Assistant's replies)
  * POST /v1/hugs/get_events  (cliqd)
  * POST /v1/hugs/get        (a run's Hugs)
  * POST /v1/hugs/get_by_id
@@ -18,6 +20,8 @@ export function register_hugs_routes(router: Router): void {
 
     router.post('/hugs/create', with_dedup(hugs.wrap(hugs.create)));
     router.post('/hugs/close', with_dedup(hugs.wrap(hugs.close)));
+    router.post('/hugs/update', with_dedup(hugs.wrap(hugs.update)));
+    router.post('/hugs/reply', with_dedup(hugs.wrap(hugs.reply)));
     router.post('/hugs/get_events', hugs.wrap(hugs.get_events));
     router.post('/hugs/get', hugs.wrap(hugs.get));
     router.post('/hugs/get_by_id', hugs.wrap(hugs.get_by_id));
