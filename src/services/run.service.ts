@@ -956,6 +956,22 @@ export class RunService {
      * for its RETURNING-based bulk crash path — cross-service use of
      * the same lifecycle emission is a feature, not a leak.
      */
+    /**
+     * A run's lifecycle change: its own history entry first (PLAN-resources-not-events.md step 4), then the event about
+     * it for rules ({@link _emit_lifecycle}). Called by the operation that made the change.
+     */
+    static async _lifecycle(
+        run_id: string,
+        type: 'run.started' | 'run.resumed' | 'run.completed' | 'run.failed' | 'run.cancelled' | 'run.crashed',
+        extra?: { error?: string | null },
+    ): Promise<void> {
+        const row = await _run_repo_rs.find_by_id(run_id, { attributes: ['run_id', 'current_phase'] }).catch(() => null);
+        const { RunHistoryService } = await import('./run_history.service.js');
+        await RunHistoryService.record(run_id, { type, phase: row?.current_phase ?? null, error: extra?.error ?? null });
+        // A resume's event is still `run.started` (as rules and Jira have always heard it).
+        await this._emit_lifecycle(run_id, type === 'run.resumed' ? 'run.started' : type, extra);
+    }
+
     static async _emit_lifecycle(
         run_id: string,
         type: EventType,
@@ -1116,7 +1132,7 @@ export class RunService {
             // would post a spurious "run started" comment on every
             // re-register during a daemon restart or reconnect.
             if (!was_running) {
-                await this._emit_lifecycle(run_id, 'run.started');
+                await this._lifecycle(run_id, was_ended ? 'run.resumed' : 'run.started');
             }
             // Re-register: keep stamped team_version_id; seed only if empty.
             await this._ensure_phases_seeded(run_id, team_id);
@@ -1170,7 +1186,7 @@ export class RunService {
         // Stamp team_version_id + seed phase rows (replaces daemon create_many).
         await this._stamp_version_and_seed(run_id, team_id);
 
-        await this._emit_lifecycle(run_id, 'run.started');
+        await this._lifecycle(run_id, 'run.started');
         log.info('run_created', { run_id, team_id, workspace_id });
         return run_id;
     }
@@ -1237,7 +1253,7 @@ export class RunService {
             { state: 'failed', completed_at: Date.now(), error, lease_expires_at: null } as any,
         );
         if (count === 0) return false;
-        await this._emit_lifecycle(run_id, 'run.failed' as EventType, { error });
+        await this._lifecycle(run_id, 'run.failed', { error });
         const { HugsService } = await import('./hugs.service.js');
         await HugsService.cancel_for_run(run_id).catch(() => {});
         return true;
@@ -1276,7 +1292,7 @@ export class RunService {
             } as any,
         );
         if (count > 0) {
-            await this._emit_lifecycle(run_id, `run.${state}` as EventType, { error: error ?? null });
+            await this._lifecycle(run_id, `run.${state}`, { error: error ?? null });
             const { HugsService } = await import('./hugs.service.js');
             await HugsService.cancel_for_run(run_id).catch(() => {});
         }
@@ -1368,7 +1384,7 @@ export class RunService {
             { state: 'crashed', completed_at: Date.now(), error: 'daemon restarted' } as any,
         );
         for (const row of stale) {
-            await this._emit_lifecycle(row.run_id, 'run.crashed', { error: 'daemon restarted' });
+            await this._lifecycle(row.run_id, 'run.crashed', { error: 'daemon restarted' });
             // A crashed run's Hugs end with it, as on every other way a run ends (PLAN-gethugs-integration.md step 3).
             const { HugsService } = await import('./hugs.service.js');
             await HugsService.cancel_for_run(row.run_id).catch(() => {});

@@ -1,15 +1,18 @@
 /**
  * Run history — the lifecycle of one run as people see it: started, resumed
- * (and by whom), failed, completed … read from the Hub event log
- * (`cliq.events`, `HubEvent`) and returned by `runs/get_by_id` with
- * `with_history: true`.
+ * (and by whom), failed, completed … The run's own record
+ * (`cliq.run_history`), written by the run's operations as they happen
+ * (PLAN-resources-not-events.md step 4), and returned by `runs/get_by_id`
+ * with `with_history: true`. The `run.*` events are emitted after, for rules;
+ * nothing here reads them.
  *
  * Resume keeps the run_id, so a run that failed and was resumed has one row
  * but several attempts; this is where the attempts come from. Core records
- * who asked for a resume (`run.resume_requested`, `actor_id`); the daemon
- * later reports `run.resumed` when it actually restarts.
+ * who asked for a resume (`run.resume_requested`, with the person) and when an
+ * ended run comes back (`run.resumed`).
  */
-import { Op } from 'sequelize';
+import { Op, QueryTypes, type Sequelize } from 'sequelize';
+import { get_sequelize } from '../db/sequelize.js';
 import { HubEvent, Run, User } from '../models/index.js';
 import { EventSubmitService } from './events_service.js';
 import { get_logger } from '../lib/log.js';
@@ -61,6 +64,8 @@ export class RunHistoryService {
      * Skipped for a run with no realm or daemon — the event catalog requires both for run.*.
      */
     static async record_resume_request(run_id: string, from_phase: string, actor_id: string | null | undefined): Promise<void> {
+        // The run's own record first; the event after it, for rules.
+        await RunHistoryService.record(run_id, { type: 'run.resume_requested', from_phase, actor_id: actor_id ?? null });
         try {
             const row = await Run.findByPk(run_id, { attributes: ['run_id', 'realm_id', 'daemon_id', 'run_name', 'team_id'], raw: true }) as unknown as
                 { run_id: string; realm_id: string | null; daemon_id: string | null; run_name: string | null; team_id: string | null } | null;
@@ -79,15 +84,33 @@ export class RunHistoryService {
         }
     }
 
+    /**
+     * Records one entry of a run's history — part of the operation that changed the run, not an event. Best effort: a
+     * run never fails over its history (logged).
+     */
+    static async record(run_id: string, entry: { type: RunHistoryEntry['type']; phase?: string | null; from_phase?: string | null; error?: string | null; actor_id?: string | null; at?: number }): Promise<void> {
+        try {
+            await get_sequelize().query(
+                `INSERT INTO cliq.run_history (run_id, type, at, phase, from_phase, error, actor_id)
+                 SELECT :run_id, :type, :at, :phase, :from_phase, :error, :actor_id WHERE EXISTS (SELECT 1 FROM cliq.team_runs WHERE run_id = :run_id)`,
+                { replacements: { run_id, type: entry.type, at: entry.at ?? Date.now(), phase: entry.phase ?? null, from_phase: entry.from_phase ?? null, error: entry.error ?? null, actor_id: entry.actor_id ?? null } },
+            );
+        } catch (err) {
+            log.warn('run_history_record_failed', { run_id, type: entry.type, error: (err as Error).message });
+        }
+    }
+
     /** The run's history, oldest first, with the people behind resume requests. */
     static async history(run_id: string): Promise<RunHistoryEntry[]> {
-        const rows = await HubEvent.findAll({
-            where: { run_id, type: { [Op.in]: [...RUN_HISTORY_TYPES] } },
-            attributes: ['type', 'created_at', 'payload_json', 'actor_id'],
-            order: [['created_at', 'ASC']],
-            limit: MAX_ENTRIES,
-            raw: true,
-        }) as unknown as Array<{ type: RunHistoryEntry['type']; created_at: number | string; payload_json: string | null; actor_id: string | null }>;
+        const rows = (await get_sequelize().query<{ type: RunHistoryEntry['type']; at: number | string; phase: string | null; from_phase: string | null; error: string | null; actor_id: string | null }>(
+            `SELECT type, at, phase, from_phase, error, actor_id FROM cliq.run_history WHERE run_id = :run_id ORDER BY at ASC, id ASC LIMIT :limit`,
+            { replacements: { run_id, limit: MAX_ENTRIES }, type: QueryTypes.SELECT },
+        )).map((r) => ({
+            type: r.type,
+            created_at: r.at,
+            payload_json: JSON.stringify({ phase: r.phase, from_phase: r.from_phase, error: r.error }),
+            actor_id: r.actor_id,
+        }));
 
         const actor_ids = [...new Set(rows.map((r) => r.actor_id).filter((x): x is string => Boolean(x)))];
         const users = actor_ids.length
@@ -143,5 +166,53 @@ export class RunHistoryService {
             });
         }
         return out;
+    }
+}
+
+/**
+ * The run history table (run by `migrate_hub_schema`; safe to run again). Created once from the run events kept so far,
+ * so no run loses its history; after that only the run's operations write it.
+ */
+export async function migrate_run_history(sequelize: Sequelize): Promise<void> {
+    const [existing] = await sequelize.query<{ present: boolean }>(
+        `SELECT to_regclass('cliq.run_history') IS NOT NULL AS present`, { type: QueryTypes.SELECT },
+    );
+    await sequelize.query(`
+        CREATE TABLE IF NOT EXISTS cliq.run_history (
+            id BIGSERIAL PRIMARY KEY,
+            run_id TEXT NOT NULL REFERENCES cliq.team_runs(run_id) ON DELETE CASCADE,
+            type TEXT NOT NULL,
+            at BIGINT NOT NULL,
+            phase TEXT,
+            from_phase TEXT,
+            error TEXT,
+            actor_id TEXT
+        )
+    `);
+    await sequelize.query('CREATE INDEX IF NOT EXISTS run_history_run_at ON cliq.run_history (run_id, at)');
+    if (existing?.present) return;
+    // First time: what the event log holds of each run's lifecycle, in batches (a payload that isn't JSON just has no fields).
+    let after = { at: -1, id: '' };
+    for (;;) {
+        const rows = await sequelize.query<{ id: string; run_id: string; type: string; created_at: number | string; phase: string | null; payload_json: string | null; actor_id: string | null }>(
+            `SELECT e.id, e.run_id, e.type, e.created_at, e.phase, e.payload_json, e.actor_id
+               FROM cliq.events e JOIN cliq.team_runs r ON r.run_id = e.run_id
+              WHERE e.type IN (:types) AND (e.created_at, e.id::text) > (:at, :id)
+              ORDER BY e.created_at, e.id::text LIMIT 2000`,
+            { replacements: { types: [...RUN_HISTORY_TYPES], at: after.at, id: after.id }, type: QueryTypes.SELECT },
+        );
+        if (!rows.length) break;
+        const values = rows.map((r) => {
+            let p: Record<string, unknown> = {};
+            try { p = r.payload_json ? JSON.parse(r.payload_json) as Record<string, unknown> : {}; } catch { /* no fields */ }
+            const str = (v: unknown) => (typeof v === 'string' && v ? v : null);
+            return { run_id: r.run_id, type: r.type, at: Number(r.created_at), phase: str(p.phase) ?? r.phase ?? null, from_phase: str(p.from_phase), error: str(p.error), actor_id: r.actor_id };
+        });
+        await sequelize.query(
+            `INSERT INTO cliq.run_history (run_id, type, at, phase, from_phase, error, actor_id) VALUES ${values.map((_, i) => `(:r${i}, :t${i}, :a${i}, :p${i}, :f${i}, :e${i}, :u${i})`).join(', ')}`,
+            { replacements: Object.assign({}, ...values.map((v, i) => ({ [`r${i}`]: v.run_id, [`t${i}`]: v.type, [`a${i}`]: v.at, [`p${i}`]: v.phase, [`f${i}`]: v.from_phase, [`e${i}`]: v.error, [`u${i}`]: v.actor_id }))) },
+        );
+        const last = rows[rows.length - 1]!;
+        after = { at: Number(last.created_at), id: String(last.id) };
     }
 }

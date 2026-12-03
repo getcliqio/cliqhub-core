@@ -6,7 +6,9 @@ const m = vi.hoisted(() => ({
     Run: { findByPk: vi.fn() },
     User: { findAll: vi.fn() },
     submit: vi.fn(),
+    query: vi.fn(),
 }));
+vi.mock('../../../src/db/sequelize.js', () => ({ get_sequelize: () => ({ query: m.query }) }));
 vi.mock('../../../src/models/index.js', () => ({ HubEvent: m.HubEvent, Run: m.Run, User: m.User }));
 vi.mock('../../../src/services/events_service.js', () => ({ EventSubmitService: { submit: m.submit } }));
 
@@ -18,6 +20,10 @@ describe('RunHistoryService', () => {
     it('records a resume request with the person who asked', async () => {
         m.Run.findByPk.mockResolvedValue({ run_id: 'r1', realm_id: 'A1', daemon_id: 'd1', run_name: 'kind-fern', team_id: 't1' });
         await RunHistoryService.record_resume_request('r1', 'design', 'u-sapan');
+        // The run's own record first: who asked, from where.
+        expect(m.query.mock.calls[0]![0]).toMatch(/INSERT INTO cliq.run_history/);
+        expect(m.query.mock.calls[0]![1].replacements).toMatchObject({ run_id: 'r1', type: 'run.resume_requested', from_phase: 'design', actor_id: 'u-sapan' });
+        expect(m.query.mock.invocationCallOrder[0]!).toBeLessThan(m.submit.mock.invocationCallOrder[0]!);
         expect(m.submit).toHaveBeenCalledWith(expect.objectContaining({
             type: 'run.resume_requested', run_id: 'r1', realm_id: 'A1', daemon_id: 'd1', phase: 'design', actor_id: 'u-sapan',
             payload: expect.objectContaining({ from_phase: 'design' }),
@@ -33,12 +39,12 @@ describe('RunHistoryService', () => {
         await expect(RunHistoryService.record_resume_request('r1', 'design', 'u')).resolves.toBeUndefined();
     });
 
-    it('history: oldest first, payload fields, actor names', async () => {
-        m.HubEvent.findAll.mockResolvedValue([
-            { type: 'run.started', created_at: '1000', payload_json: '{"phase":"fetch"}', actor_id: null },
-            { type: 'run.failed', created_at: 2000, payload_json: '{"phase":"design","error":"Sub-team failed"}', actor_id: null },
-            { type: 'run.resume_requested', created_at: 3000, payload_json: '{"from_phase":"design"}', actor_id: 'u-sapan' },
-            { type: 'run.completed', created_at: 4000, payload_json: 'not json', actor_id: null },
+    it('history: the run’s own records (never the event log), oldest first, with actor names', async () => {
+        m.query.mockResolvedValue([
+            { type: 'run.started', at: '1000', phase: 'fetch', from_phase: null, error: null, actor_id: null },
+            { type: 'run.failed', at: 2000, phase: 'design', from_phase: null, error: 'Sub-team failed', actor_id: null },
+            { type: 'run.resume_requested', at: 3000, phase: null, from_phase: 'design', error: null, actor_id: 'u-sapan' },
+            { type: 'run.completed', at: 4000, phase: null, from_phase: null, error: null, actor_id: null },
         ]);
         m.User.findAll.mockResolvedValue([{ id: 'u-sapan', username: 'sapan', display_name: 'Sapan Shah' }]);
         const h = await RunHistoryService.history('r1');
@@ -46,6 +52,8 @@ describe('RunHistoryService', () => {
         expect(h[1]).toMatchObject({ phase: 'design', error: 'Sub-team failed', actor: null });
         expect(h[2]).toMatchObject({ from_phase: 'design', actor: { id: 'u-sapan', username: 'sapan', display_name: 'Sapan Shah' } });
         expect(h[3]).toMatchObject({ phase: null, error: null });
+        expect(m.query.mock.calls[0]![0]).toMatch(/FROM cliq.run_history/);
+        expect(m.HubEvent.findAll).not.toHaveBeenCalled();
     });
 
     it('route_backs: routed phase.started only, oldest first, reason verbatim', async () => {

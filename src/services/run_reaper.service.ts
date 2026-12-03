@@ -76,7 +76,7 @@ export async function crash_and_emit(
         // Deliberately best-effort — a broken bus mustn't stop the
         // reaper from making progress on the next batch.
         try {
-            await RunService._emit_lifecycle(row.run_id, 'run.crashed', { error: error_message });
+            await RunService._lifecycle(row.run_id, 'run.crashed', { error: error_message });
             // A crashed run's Hugs end with it, as on every other way a run ends (PLAN-gethugs-integration.md step 3).
             const { HugsService } = await import('./hugs.service.js');
             await HugsService.cancel_for_run(row.run_id).catch(() => {});

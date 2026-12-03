@@ -145,6 +145,21 @@ describe.skipIf(!has_postgres)('RunService lifecycle events', () => {
         expect(evs.filter((e) => e.type === 'run.started')).toHaveLength(1);
     });
 
+    it('a run keeps its own history: complete with the event log empty (PLAN-resources-not-events.md)', async () => {
+        const { RunHistoryService } = await import('../../src/services/run_history.service.js');
+        // No realm or daemon: no event is even emitted, and the history is there anyway.
+        const run_id = await RunService.create(workspace_id, team_id, { run_name: 'lc-own-history' });
+        await RunService.complete(run_id, 'failed', 'Sub-team failed');
+        await RunHistoryService.record_resume_request(run_id, 'design', null);
+        await RunService.create(workspace_id, team_id, { run_id, run_name: 'lc-own-history' });
+        await RunService.complete(run_id, 'completed');
+        await HubEvent.destroy({ where: { run_id } });
+        const h = await RunHistoryService.history(run_id);
+        expect(h.map((e) => e.type)).toEqual(['run.started', 'run.failed', 'run.resume_requested', 'run.resumed', 'run.completed']);
+        expect(h[1]).toMatchObject({ error: 'Sub-team failed' });
+        expect(h[2]).toMatchObject({ from_phase: 'design' });
+    });
+
     it('re-create of a terminal run does emit run.started (real transition back into running)', async () => {
         const run_id = await RunService.create(workspace_id, team_id, {
             realm_id, daemon_id, run_name: 'lc-restart',

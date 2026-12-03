@@ -11,6 +11,7 @@ import { migrate_hub_remint_legacy_uuids } from './migrate_hub_remint_uuids.js';
 import { migrate_identity_lifecycle } from './migrate_identity_lifecycle.js';
 import { migrate_gethugs_sync } from '../../services/gethugs_sync.js';
 import { migrate_hug_assistant_setting } from '../../services/hug_assistant_setting.js';
+import { migrate_run_history } from '../../services/run_history.service.js';
 
 const log = get_logger('boot');
 
@@ -538,6 +539,8 @@ export async function migrate_hub_schema(sequelize: Sequelize): Promise<void> {
     await sequelize.query('ALTER TABLE cliq.orgs DROP COLUMN IF EXISTS hugs_provider');
     // The org's HUG Assistant setting (PLAN-cliq-hug-assistant.md): its own column, not an agent's settings.
     await migrate_hug_assistant_setting(sequelize);
+    // A run's own history (PLAN-resources-not-events.md step 4): written by its operations, not read from events.
+    await migrate_run_history(sequelize);
 
     // Marks and links for the getHugs reconcile (PLAN-gethugs-step2-provisioning.md sub-step 2).
     await migrate_gethugs_sync(sequelize);
