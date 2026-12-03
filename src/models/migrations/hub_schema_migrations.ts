@@ -11,7 +11,7 @@ import { migrate_hub_remint_legacy_uuids } from './migrate_hub_remint_uuids.js';
 import { migrate_identity_lifecycle } from './migrate_identity_lifecycle.js';
 import { migrate_gethugs_sync } from '../../services/gethugs_sync.js';
 import { migrate_hug_assistant_setting } from '../../services/hug_assistant_setting.js';
-import { migrate_run_history } from '../../services/run_history.service.js';
+import { migrate_run_history } from '../../services/run_history.schema.js';
 
 const log = get_logger('boot');
 
