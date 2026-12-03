@@ -20,8 +20,8 @@ describe('slack_message', () => {
 		expect(blocks[0]!.text!.text).toBe(`*Run failed · <${url}|fleet-crimson-wren>*\nPhase ask failed`);
 		// A Hug: its whole title is the link to it; then which run is waiting (not the team its title may already name).
 		const hug = `${TEST_PUBLIC_APP_URL}/hugs/h1`;
-		expect((slack_message({ event: 'hug.asked', title: 'Hug asked: Hello', message: 'Who?', url: hug }).blocks as Block[]).map((x) => x.text?.text)).toEqual([`*<${hug}|Hug asked: Hello>*`, 'Who?']);
-		const asked = slack_message({ event: 'hug.asked', title: 'Hug asked: Hello from hello-ask', message: '@cliq/hello-ask · early-lemon-hill asks for your input.', asked_by: '@cliq/hello-ask · early-lemon-hill', url: hug, team_slug: '@cliq/hello-ask', run_name: 'early-lemon-hill', org_slug: 'cliq', realm_slug: 'default' });
+		expect((slack_message({ event: 'hug.asked', hug_id: 'h1', title: 'Hug asked: Hello', message: 'Who?', url: hug }).blocks as Block[]).map((x) => x.text?.text)).toEqual([`*<${hug}|Hug asked: Hello>*`, 'Who?']);
+		const asked = slack_message({ event: 'hug.asked', hug_id: 'h1', title: 'Hug asked: Hello from hello-ask', message: '@cliq/hello-ask · early-lemon-hill asks for your input.', asked_by: '@cliq/hello-ask · early-lemon-hill', url: hug, team_slug: '@cliq/hello-ask', run_name: 'early-lemon-hill', org_slug: 'cliq', realm_slug: 'default' });
 		// The title alone (the link); under it, small: run · team · org/realm; then what it wants (who asks is said above).
 		const b = asked.blocks as Block[];
 		expect(b.map((x) => x.type)).toEqual(['section', 'context', 'section']);
@@ -49,6 +49,6 @@ describe('slack_message', () => {
 		expect(text.length).toBeLessThan(170);
 		expect(text.endsWith('…')).toBe(true);
 		const q = 'Who should we greet? '.repeat(12).trim();
-		expect((slack_message({ event: 'hug.asked', title: 'Hug asked: Hello', message: q }).blocks as Block[]).map((x) => x.text?.text)).toEqual(['*Hug asked: Hello*', q]);
+		expect((slack_message({ event: 'hug.asked', hug_id: 'h1', title: 'Hug asked: Hello', message: q }).blocks as Block[]).map((x) => x.text?.text)).toEqual(['*Hug asked: Hello*', q]);
 	});
 });
