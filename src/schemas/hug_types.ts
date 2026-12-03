@@ -144,7 +144,7 @@ export const HugsUpdateInput = z.object({
     /** The daemon changing it — must be the one that opened it. */
     daemon_id: z.string().min(1),
     progress: z.string().max(2_000).nullable(),
-}).strict();
+});
 export type HugsUpdateInput = z.infer<typeof HugsUpdateInput>;
 
 /**
@@ -165,7 +165,7 @@ export const HugsReplyInput = z.object({
         result_bytes: z.number().int().nonnegative().optional(),
     })).max(200).optional(),
     end: z.enum(['done', 'cut_off', 'unavailable']).optional(),
-}).strict();
+});
 export type HugsReplyInput = z.infer<typeof HugsReplyInput>;
 
 /** POST /v1/hugs/get_events — cliqd catches up on its Hugs' events (§9.4). */
