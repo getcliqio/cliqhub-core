@@ -22,6 +22,8 @@ vi.mock('../../../src/models/index.js', () => ({
     },
     TeamFile: {},
     TeamVersionSubTeam: {},
+    // Loaded through the Hug Assistant setting (audit of its changes); not used here.
+    AuditLog: {},
 }));
 vi.mock('../../../src/repositories/team_file_repository.js', () => ({
     TeamFileRepository: class { async list_by_version(id: string) { state.reads++; return state.rows.filter((r) => r.version_id === id); } },

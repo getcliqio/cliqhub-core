@@ -929,6 +929,11 @@ export async function run_core_api_schema_migrations(sq: Sequelize): Promise<voi
     // the same inputs. Null for healthy runs; ms-epoch on detection.
     await run(`ALTER TABLE cliq."team_runs" ADD COLUMN IF NOT EXISTS "state_lost_at" BIGINT`);
 
+    // ── team_runs.resumed_at (when an ended run last went live again) ──
+    // `started_at` keeps the first attempt's start; lists show "resumed Xh ago"
+    // and measure the current attempt from here. Null for runs never resumed.
+    await run(`ALTER TABLE cliq."team_runs" ADD COLUMN IF NOT EXISTS "resumed_at" BIGINT`);
+
     /** Add user_id to in_app_notifications for per-user targeting. */
     await run(`ALTER TABLE cliq."in_app_notifications"
         ADD COLUMN IF NOT EXISTS "user_id" UUID`);

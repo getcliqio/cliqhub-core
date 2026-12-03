@@ -34,8 +34,10 @@ import { readFileSync } from 'node:fs';
  *   9 — invite links: invitations/create always returns `invite_url` (not only when the email
  *       didn't go out); invitations/get and get_by_id items carry `invite_url` for pending invites
  *       (admins who manage them); invitations/get_by_token returns `newer_invite_pending`.
+ *  10 — runs/get and runs/get_by_id rows carry `resumed_at` (unix ms when an ended run last went live
+ *       again, null if never resumed; `started_at` stays the first attempt's start).
  */
-export const CORE_API_VERSION = 9;
+export const CORE_API_VERSION = 10;
 
 /** package.json version (src/lib and dist/lib both sit two levels below the repo root). */
 function read_package_version(): string | null {

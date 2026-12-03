@@ -17,6 +17,7 @@ import { hub_legacy_uuid } from '../../src/lib/hub_legacy_uuid.js';
 import { randomUUID } from 'node:crypto';
 
 import { RunService } from '../../src/services/run.service.js';
+import { to_run_data } from '../../src/lib/mappers.js';
 import { RealmService } from '../../src/services/realm.service.js';
 import { ScopeService } from '../../src/services/control_scope_service.js';
 import { WorkspaceService } from '../../src/services/workspace.service.js';
@@ -277,5 +278,55 @@ describe.skipIf(!has_postgres)('RunService lifecycle events', () => {
         const crashed = (await events_for(run_id)).filter((e) => e.type === 'run.crashed');
         expect(crashed).toHaveLength(1);
         expect(crashed[0].payload.error).toBe('run lease expired');
+    });
+});
+
+describe.skipIf(!has_postgres)('Run resumed_at', () => {
+    const resumed_at_of = async (run_id: string) => {
+        const row = await Run.findByPk(run_id);
+        return to_run_data(row!);
+    };
+
+    it('a new run has no resumed_at', async () => {
+        const run_id = await RunService.create(workspace_id, team_id, { realm_id, daemon_id, run_name: 'ra-new' });
+        expect((await resumed_at_of(run_id)).resumed_at).toBeNull();
+    });
+
+    it('re-registering a live run (running or awaiting input) does not set it', async () => {
+        const run_id = await RunService.create(workspace_id, team_id, { realm_id, daemon_id, run_name: 'ra-live' });
+        await RunService.create(workspace_id, team_id, { run_id, realm_id, daemon_id });
+        await RunService.set_awaiting_input(run_id);
+        await RunService.create(workspace_id, team_id, { run_id, realm_id, daemon_id });
+        expect((await resumed_at_of(run_id)).resumed_at).toBeNull();
+    });
+
+    it.each(['completed', 'failed', 'crashed', 'cancelled'] as const)(
+        'an ended (%s) run going live again records resumed_at and keeps started_at', async (state) => {
+            const run_id = await RunService.create(workspace_id, team_id, { realm_id, daemon_id, run_name: `ra-${state}` });
+            const first = await resumed_at_of(run_id);
+            await RunService.complete(run_id, state);
+
+            const before = Date.now();
+            await RunService.create(workspace_id, team_id, { run_id, realm_id, daemon_id });
+            const after = await resumed_at_of(run_id);
+
+            expect(after.started_at).toBe(first.started_at);
+            expect(after.resumed_at).toBeGreaterThanOrEqual(before);
+            expect(after.state).toBe('running');
+        });
+
+    it('a later re-register of the resumed run keeps its resumed_at; the next resume moves it', async () => {
+        const run_id = await RunService.create(workspace_id, team_id, { realm_id, daemon_id, run_name: 'ra-twice' });
+        await RunService.complete(run_id, 'crashed', 'daemon unresponsive');
+        await RunService.create(workspace_id, team_id, { run_id, realm_id, daemon_id });
+        const first_resume = (await resumed_at_of(run_id)).resumed_at!;
+
+        await RunService.create(workspace_id, team_id, { run_id, realm_id, daemon_id });
+        expect((await resumed_at_of(run_id)).resumed_at).toBe(first_resume);
+
+        await RunService.complete(run_id, 'failed', 'boom');
+        await new Promise((r) => setTimeout(r, 5));
+        await RunService.create(workspace_id, team_id, { run_id, realm_id, daemon_id });
+        expect((await resumed_at_of(run_id)).resumed_at).toBeGreaterThan(first_resume);
     });
 });
