@@ -216,4 +216,48 @@ describe('A2aSendController', () => {
         expect(chunks.length).toBeGreaterThan(0);
         expect(chunks[0]).toContain('data:');
     });
+
+    // A1.1: the stream ends when the run ends (its queue item turns final), not at the 10-minute cap.
+    it('message/stream stops as soon as the task turns final', async () => {
+        vi.useFakeTimers();
+        try {
+            const base = {
+                id: 'q9',
+                metadata: { realm_id: 'r1', skill_id: 'cliq/hello-world', queue_item_id: 'q9', run_id: 'run-9' },
+            };
+            vi.mocked(A2aInvokeService.invoke_skill).mockResolvedValue({ ...base, status: { state: 'submitted' } } as any);
+            vi.mocked(A2aInvokeService.get_task)
+                .mockResolvedValueOnce({ ...base, status: { state: 'working' } } as any)
+                .mockResolvedValueOnce({ ...base, status: { state: 'working' } } as any)
+                .mockResolvedValue({ ...base, status: { state: 'failed', message: 'boom' } } as any);
+
+            const chunks: string[] = [];
+            let ended = false;
+            const res = mock_res();
+            (res as any).write = (chunk: string) => { chunks.push(chunk); };
+            (res as any).end = () => { ended = true; };
+
+            const started = Date.now();
+            const done = A2aSendController.send(
+                mock_req({
+                    jsonrpc: '2.0', id: '9', method: 'message/stream',
+                    params: { message: { metadata: { skill_id: 'cliq/hello-world', inputs: {} }, parts: [] } },
+                }),
+                res,
+                vi.fn() as NextFunction,
+            );
+            await vi.advanceTimersByTimeAsync(5_000);
+            await done;
+
+            expect(ended).toBe(true);
+            expect(Date.now() - started).toBeLessThan(10_000);
+            expect(A2aInvokeService.get_task).toHaveBeenCalledTimes(3);
+            const events = chunks.map((c) => JSON.parse(c.replace(/^data: /, '').trim()));
+            const update = events.find((e) => e.result?.kind === 'status-update');
+            expect(update.result).toMatchObject({ final: true, status: { state: 'failed', message: 'boom' } });
+            expect(events.at(-1).result.status.state).toBe('failed');
+        } finally {
+            vi.useRealTimers();
+        }
+    });
 });

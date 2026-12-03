@@ -193,6 +193,47 @@ export class QueueService {
         return dto;
     }
 
+    /**
+     * A run that came from a queue item has ended: give the item its final status (PLAN-a2a-svantic A1.1).
+     * Reads the run's own state, so every way a run ends can call it with just the id. Only a live item
+     * (claimed / running / dispatching) moves: a final status, once set, is what an A2A caller keeps.
+     * `crashed` is a failure to the queue. Best-effort: returns how many items moved, never throws.
+     */
+    static async settle_for_run(run_id: string): Promise<number> {
+        try {
+            const rows = await get_sequelize().query<{ id: string; status: string; realm_id: string }>(
+                `
+                UPDATE cliq."realm_dispatch_queue" q
+                SET
+                    "status" = CASE r."state"
+                        WHEN 'completed' THEN 'completed'
+                        WHEN 'cancelled' THEN 'cancelled'
+                        ELSE 'failed'
+                    END,
+                    "error" = CASE
+                        WHEN r."state" = 'completed' THEN q."error"
+                        ELSE COALESCE(r."error", q."error", 'run ' || r."state")
+                    END,
+                    "updated_at" = :now
+                FROM cliq."team_runs" r
+                WHERE r."run_id" = :run_id
+                  AND q."run_id" = r."run_id"
+                  AND r."state" IN ('completed', 'failed', 'crashed', 'cancelled')
+                  AND q."status" IN ('claimed', 'running', 'dispatching')
+                RETURNING q."id", q."status", q."realm_id"
+                `,
+                { replacements: { run_id, now: now_ms() }, type: QueryTypes.SELECT },
+            );
+            for (const row of rows) {
+                log.info('queue_settled_by_run', { queue_item_id: row.id, realm_id: row.realm_id, run_id, status: row.status });
+            }
+            return rows.length;
+        } catch (err) {
+            log.warn('queue_settle_failed', { run_id, error: err instanceof Error ? err.message : String(err) });
+            return 0;
+        }
+    }
+
     static async set_results(
         queue_item_id: string,
         input: {

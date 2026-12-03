@@ -2,6 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { RealmRepository } from '../repositories/realm_repository.js';
 import { RealmMemberRepository } from '../repositories/realm_member_repository.js';
 import { RunRepository } from '../repositories/run_repository.js';
+import { RunArtifactRepository } from '../repositories/run_artifact_repository.js';
+import { RunPhaseRepository } from '../repositories/run_phase_repository.js';
+import { StoredArtifactRepository } from '../repositories/stored_artifact_repository.js';
 import { TeamRepository } from '../repositories/team_repository.js';
 import { version_content } from './version_content.js';
 
@@ -9,6 +12,9 @@ const _realm_repo_a2ai = new RealmRepository();
 const _realm_member_repo_a2ai = new RealmMemberRepository();
 const _run_repo_a2ai = new RunRepository();
 const _team_repo_a2ai = new TeamRepository();
+const _run_artifact_repo_a2ai = new RunArtifactRepository();
+const _run_phase_repo_a2ai = new RunPhaseRepository();
+const _stored_artifact_repo_a2ai = new StoredArtifactRepository();
 import { ApiError } from '../lib/api_error.js';
 import { RealmA2aService } from './realm_a2a.service.js';
 import { DispatchService } from './dispatch.service.js';
@@ -27,12 +33,27 @@ export type A2a_task_state =
     | 'failed'
     | 'canceled';
 
+export type A2a_part =
+    | { kind: 'text'; text: string }
+    | { kind: 'data'; data: unknown }
+    | { kind: 'file'; file: { name: string; mimeType: string; uri: string } };
+
+export interface A2a_artifact {
+    artifactId: string;
+    name: string;
+    description?: string;
+    parts: A2a_part[];
+    metadata?: Record<string, unknown>;
+}
+
 export interface A2a_task {
     id: string;
+    kind: 'task';
     contextId?: string;
     status: {
         state: A2a_task_state;
         message?: string;
+        timestamp?: string;
     };
     metadata: {
         realm_id: string;
@@ -40,10 +61,85 @@ export interface A2a_task {
         queue_item_id: string;
         run_id: string | null;
     };
-    artifacts?: Array<{
-        name: string;
-        parts: Array<{ kind: string; data?: unknown; text?: string }>;
-    }>;
+    artifacts?: A2a_artifact[];
+}
+
+/** One phase output's text on a task (PLAN-a2a-svantic A1.2). */
+const OUTPUT_TEXT_CAP = 256 * 1024;
+/** All output text on one task; later phases' outputs are left out first. */
+const TASK_TEXT_CAP = 1024 * 1024;
+
+function cap_text(text: string, cap: number): { text: string; truncated: boolean } {
+    return text.length > cap ? { text: text.slice(0, cap), truncated: true } : { text, truncated: false };
+}
+
+/**
+ * A completed run's outputs as A2A artifacts (PLAN-a2a-svantic A1.2): the last phase's `output` record (final),
+ * the other phases' outputs in workflow order, then the files the run stored. Transcripts, reviews and handoffs stay
+ * internal; files a person attached to a Hug answer are inputs, not outputs. A file's `uri` is the Hub download URL.
+ */
+async function run_output_artifacts(run_id: string): Promise<A2a_artifact[]> {
+    const [records, phases, files] = await Promise.all([
+        _run_artifact_repo_a2ai.find_all_q({ where: { run_id, kind: 'output' }, order: [['created_at', 'ASC']] }),
+        _run_phase_repo_a2ai.find_all_q({ where: { run_id }, attributes: ['phase', 'sequence'] }),
+        _stored_artifact_repo_a2ai.find_by_run(run_id),
+    ]);
+
+    const order = new Map<string, number>();
+    for (const p of phases) {
+        const seq = Number(p.sequence);
+        if (!order.has(p.phase) || seq < order.get(p.phase)!) order.set(p.phase, seq);
+    }
+    // The newest output of each phase (a retried phase writes it again), in workflow order.
+    const latest = new Map<string, (typeof records)[number]>();
+    for (const r of records) latest.set(r.phase, r);
+    const outputs = [...latest.values()].sort(
+        (a, b) => (order.get(a.phase) ?? Number.MAX_SAFE_INTEGER) - (order.get(b.phase) ?? Number.MAX_SAFE_INTEGER),
+    );
+
+    const artifacts: A2a_artifact[] = [];
+    const final = outputs.at(-1);
+    let budget = TASK_TEXT_CAP;
+    const omitted: string[] = [];
+    if (final) {
+        const { text, truncated } = cap_text(final.content ?? '', Math.min(OUTPUT_TEXT_CAP, budget));
+        budget -= text.length;
+        artifacts.push({
+            artifactId: `rec:${final.id}`,
+            name: 'output',
+            description: `Final output (phase ${final.phase})`,
+            parts: [{ kind: 'text', text }],
+            metadata: { phase: final.phase, final: true, truncated },
+        });
+    }
+    for (const r of outputs.slice(0, -1)) {
+        const content = r.content ?? '';
+        if (budget <= 0) { omitted.push(r.phase); continue; }
+        const { text, truncated } = cap_text(content, Math.min(OUTPUT_TEXT_CAP, budget));
+        budget -= text.length;
+        artifacts.push({
+            artifactId: `rec:${r.id}`,
+            name: `${r.phase}.output`,
+            parts: [{ kind: 'text', text }],
+            metadata: { phase: r.phase, final: false, truncated },
+        });
+    }
+    if (omitted.length > 0 && artifacts[0]) artifacts[0].metadata = { ...artifacts[0].metadata, omitted_phase_outputs: omitted };
+
+    const daemon_files = files.filter((f) => (f.source ?? 'daemon') === 'daemon');
+    if (daemon_files.length > 0) {
+        const { download_url_for } = await import('./artifact_storage.service.js');
+        for (const f of daemon_files) {
+            artifacts.push({
+                artifactId: f.id,
+                name: f.name,
+                ...(f.description ? { description: f.description } : {}),
+                parts: [{ kind: 'file', file: { name: f.name, mimeType: f.mime_type, uri: download_url_for(f.id) } }],
+                metadata: { phase: f.phase, size_bytes: Number(f.size_bytes) },
+            });
+        }
+    }
+    return artifacts;
 }
 
 function map_queue_status(status: string): A2a_task_state {
@@ -94,9 +190,11 @@ function task_from_queue(
     const state = map_queue_status(item.status);
     const task: A2a_task = {
         id: item.id,
+        kind: 'task',
         status: {
             state,
             message: item.error ?? undefined,
+            ...(item.updated_at ? { timestamp: new Date(Number(item.updated_at)).toISOString() } : {}),
         },
         metadata: {
             realm_id: item.realm_id,
@@ -109,6 +207,7 @@ function task_from_queue(
     if (state === 'completed' && item.results) {
         task.artifacts = [
             {
+                artifactId: `result:${item.id}`,
                 name: 'result',
                 parts: [{ kind: 'data', data: item.results }],
             },
@@ -232,7 +331,8 @@ export class A2aInvokeService {
         const task_id = randomUUID();
         return {
             id: task_id,
-            status: { state: 'completed' },
+            kind: 'task',
+            status: { state: 'completed', timestamp: new Date().toISOString() },
             metadata: {
                 realm_id: realm.id,
                 skill_id: 'notify_member',
@@ -241,6 +341,7 @@ export class A2aInvokeService {
             },
             artifacts: [
                 {
+                    artifactId: `notification:${notification.id}`,
                     name: 'notification',
                     parts: [{
                         kind: 'data',
@@ -273,19 +374,32 @@ export class A2aInvokeService {
         if (item.run_id) {
             const run = await _run_repo_a2ai.find_by_id(item.run_id);
             if (run) {
-                const run_status = String((run as { status?: string }).status ?? '');
-                if (run_status === 'completed' || run_status === 'failed' || run_status === 'cancelled') {
-                    task.status.state = map_queue_status(run_status);
+                // A queue item gets its final status when its run ends (A1.1) and that status is kept.
+                // While the item is still live, the run's own `state` says how it ended (a run that
+                // ended before the item recorded it). `crashed` is a failure to an A2A caller.
+                const run_state = String((run as { state?: string }).state ?? '');
+                const final_state = run_state === 'crashed' ? 'failed' : run_state;
+                const item_live = task.status.state === 'working' || task.status.state === 'submitted';
+                if (item_live && (final_state === 'completed' || final_state === 'failed' || final_state === 'cancelled')) {
+                    task.status.state = map_queue_status(final_state);
+                    if (final_state !== 'completed' && !task.status.message) {
+                        const run_error = (run as { error?: string | null }).error;
+                        if (run_error) task.status.message = run_error;
+                    }
                 }
-                if (!task.artifacts && run_status === 'completed') {
+                if (task.status.state === 'completed' && run_state === 'completed') {
+                    // The run's outputs first, then the queue's own result and the run reference (A1.2).
                     task.artifacts = [
+                        ...(await run_output_artifacts(item.run_id)),
+                        ...(task.artifacts ?? []),
                         {
+                            artifactId: `run:${item.run_id}`,
                             name: 'run',
                             parts: [{
                                 kind: 'data',
                                 data: {
                                     run_id: item.run_id,
-                                    status: run_status,
+                                    status: run_state,
                                 },
                             }],
                         },

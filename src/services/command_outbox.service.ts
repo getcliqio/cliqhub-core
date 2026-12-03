@@ -585,6 +585,10 @@ async function _handle_daemon_run_not_found(entry: PendingEntry): Promise<void> 
             },
         );
 
+        // A run marked crashed here ends its queue item too (PLAN-a2a-svantic A1.1).
+        const { QueueService } = await import('./queue.service.js');
+        await QueueService.settle_for_run(run_id);
+
         log.warn('run_state_lost_on_daemon', {
             run_id,
             daemon_id: entry.daemon_id,

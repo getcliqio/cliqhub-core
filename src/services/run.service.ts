@@ -62,6 +62,9 @@ function next_event_created_at_ms(): number {
     return _monotonic_event_ms;
 }
 
+/** Lifecycle events that mean a run has ended (its queue item, if any, gets a final status). */
+const RUN_END_EVENTS: ReadonlySet<string> = new Set(['run.completed', 'run.failed', 'run.crashed', 'run.cancelled']);
+
 const RUN_CONTROL_ENDPOINTS = [
     '/v1/cancel',
     // Resume is a control command like cancel — the user needs to know
@@ -961,6 +964,12 @@ export class RunService {
         type: EventType,
         extra?: { error?: string | null; message?: string; payload?: Record<string, unknown> },
     ): Promise<void> {
+        // Every way a run ends passes through here (complete, fail_if_live, crash_stale, the reaper):
+        // a run that came from a dispatch queue item gives the item its final status (PLAN-a2a-svantic A1.1).
+        if (RUN_END_EVENTS.has(type)) {
+            const { QueueService } = await import('./queue.service.js');
+            await QueueService.settle_for_run(run_id);
+        }
         try {
             const row = await _run_repo_rs.find_by_id(run_id, {
                 attributes: ['run_id', 'realm_id', 'daemon_id', 'run_name', 'team_id', 'current_phase', 'origin'],

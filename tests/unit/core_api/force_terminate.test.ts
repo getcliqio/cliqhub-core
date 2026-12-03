@@ -64,7 +64,7 @@ vi.mock('../../../src/services/hugs.service.js', () => ({
 vi.mock('../../../src/services/run.service.js', () => ({ RunService: {} }));
 vi.mock('../../../src/services/teams_install_service.js', () => ({ TeamService: {} }));
 vi.mock('../../../src/services/realm.service.js', () => ({ RealmService: {} }));
-vi.mock('../../../src/services/queue.service.js', () => ({ QueueService: {} }));
+vi.mock('../../../src/services/queue.service.js', () => ({ QueueService: { settle_for_run: vi.fn(async () => 0) } }));
 vi.mock('../../../src/services/dispatch_auth.service.js', () => ({ DispatchAuthService: {} }));
 vi.mock('../../../src/services/custom_event.service.js', () => ({ CustomEventService: {} }));
 vi.mock('../../../src/lib/api_error.js', () => ({

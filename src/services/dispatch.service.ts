@@ -431,6 +431,8 @@ export class DispatchService {
             run_id, daemon_id: run.daemon_id,
             by_user: user_id, trigger,
         });
+        // The run ended here, not through RunService: its queue item, if any, ends with it (PLAN-a2a-svantic A1.1).
+        await QueueService.settle_for_run(run_id);
 
         const { HugsService } = await import('./hugs.service.js');
         await HugsService.cancel_for_run(run_id).catch(() => {});

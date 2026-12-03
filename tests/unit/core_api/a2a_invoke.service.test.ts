@@ -10,14 +10,25 @@ vi.mock('../../../src/services/version_content.js', () => ({
 vi.mock('../../../src/models/index.js', () => ({
     Realm: { findByPk: vi.fn() },
     Run: { findByPk: vi.fn() },
+    RunArtifact: { findAll: vi.fn(async () => []) },
+    RunPhase: { findAll: vi.fn(async () => []) },
+    StoredArtifact: { findAll: vi.fn(async () => []) },
     RealmMember: { findOne: vi.fn() },
     Team: { findOne: vi.fn() },
     TeamVersion: { findOne: vi.fn() },
+}));
+// The stored-file repository imports its model directly.
+vi.mock('../../../src/models/stored_artifact.model.js', async () => ({
+    StoredArtifact: ((await import('../../../src/models/index.js')) as any).StoredArtifact,
 }));
 
 // The realm's teams come from their service (PLAN-team-bundle S4.1), each with the version the realm runs.
 vi.mock('../../../src/services/realm_team_list.service.js', () => ({
     RealmTeamListService: { find: vi.fn(async () => null) },
+}));
+
+vi.mock('../../../src/services/artifact_storage.service.js', () => ({
+    download_url_for: (id: string) => `https://hub.test/v1/artifacts/download?artifact_id=${id}`,
 }));
 
 vi.mock('../../../src/services/realm_a2a.service.js', () => ({
@@ -59,7 +70,7 @@ vi.mock('../../../src/lib/api_error.js', () => ({
 }));
 
 import { A2aInvokeService } from '../../../src/services/a2a_invoke.service.js';
-import { Realm, Run, RealmMember } from '../../../src/models/index.js';
+import { Realm, Run, RealmMember, RunArtifact, RunPhase, StoredArtifact } from '../../../src/models/index.js';
 import { Team as HubTeam } from '../../../src/models/index.js';
 import { version_content } from '../../../src/services/version_content.js';
 import { RealmTeamListService } from '../../../src/services/realm_team_list.service.js';
@@ -167,11 +178,148 @@ describe('A2aInvokeService', () => {
             results: [{ ok: true }],
             payload: { team_id: 'cliq/hello-world' },
         } as any);
-        vi.mocked(Run.findByPk).mockResolvedValue({ status: 'completed' } as any);
+        vi.mocked(Run.findByPk).mockResolvedValue({ state: 'completed' } as any);
 
         const task = await A2aInvokeService.get_task('q1', 'r1');
         expect(task.status.state).toBe('completed');
         expect(task.artifacts?.[0].parts[0].data).toEqual([{ ok: true }]);
+    });
+
+    // A claimed run leaves its queue item `running`; the run's `state` decides the task state.
+    it.each([
+        ['completed', 'completed'],
+        ['failed', 'failed'],
+        ['crashed', 'failed'],
+        ['cancelled', 'canceled'],
+        ['running', 'working'],
+        ['awaiting_input', 'working'],
+    ])('get_task reports run state %s as %s while the queue item is still running', async (run_state, task_state) => {
+        vi.mocked(QueueService.get).mockResolvedValue({
+            id: 'q2',
+            realm_id: 'r1',
+            status: 'running',
+            run_id: 'run-2',
+            error: null,
+            results: null,
+            payload: { team_id: 'cliq/hello-world' },
+        } as any);
+        vi.mocked(Run.findByPk).mockResolvedValue({ state: run_state } as any);
+
+        const task = await A2aInvokeService.get_task('q2', 'r1');
+        expect(task.status.state).toBe(task_state);
+        if (run_state === 'completed') {
+            expect(task.artifacts?.[0].parts[0].data).toMatchObject({ run_id: 'run-2', status: 'completed' });
+        }
+    });
+
+    // A1.1: the item got its final status when the run ended; that status is kept even if the run is resumed.
+    it('get_task keeps a settled queue item final whatever the run is doing now', async () => {
+        vi.mocked(QueueService.get).mockResolvedValue({
+            id: 'q3', realm_id: 'r1', status: 'failed', run_id: 'run-3',
+            error: 'daemon unresponsive', results: null, payload: { team_id: 'cliq/hello-world' },
+        } as any);
+        vi.mocked(Run.findByPk).mockResolvedValue({ state: 'running' } as any);
+
+        const task = await A2aInvokeService.get_task('q3', 'r1');
+        expect(task.status).toEqual({ state: 'failed', message: 'daemon unresponsive' });
+    });
+
+    it('get_task gives the run error when a still-running item falls back to a failed run', async () => {
+        vi.mocked(QueueService.get).mockResolvedValue({
+            id: 'q4', realm_id: 'r1', status: 'running', run_id: 'run-4',
+            error: null, results: null, payload: { team_id: 'cliq/hello-world' },
+        } as any);
+        vi.mocked(Run.findByPk).mockResolvedValue({ state: 'crashed', error: 'lease expired' } as any);
+
+        const task = await A2aInvokeService.get_task('q4', 'r1');
+        expect(task.status).toEqual({ state: 'failed', message: 'lease expired' });
+    });
+
+    // A1.2: a completed run's outputs come back as A2A artifacts.
+    describe('run outputs as artifacts (A1.2)', () => {
+        const completed_item = {
+            id: 'q5', realm_id: 'r1', status: 'completed', run_id: 'run-5', error: null,
+            results: null, payload: { team_id: 'cliq/hello-world' }, updated_at: 1_764_000_000_000,
+        };
+
+        beforeEach(() => {
+            vi.mocked(QueueService.get).mockResolvedValue(completed_item as any);
+            vi.mocked(Run.findByPk).mockResolvedValue({ state: 'completed' } as any);
+            vi.mocked(RunPhase.findAll).mockResolvedValue([
+                { phase: 'plan', sequence: 0 }, { phase: 'build', sequence: 1 }, { phase: 'review', sequence: 2 },
+            ] as any);
+        });
+
+        it('returns the last phase output as final, then the other outputs in phase order, files, and the run', async () => {
+            vi.mocked(RunArtifact.findAll).mockResolvedValue([
+                { id: 'a3', phase: 'review', kind: 'output', content: 'ship it' },
+                { id: 'a1', phase: 'plan', kind: 'output', content: 'old plan' },
+                { id: 'a2', phase: 'build', kind: 'output', content: 'built' },
+                { id: 'a4', phase: 'plan', kind: 'output', content: 'the plan' },
+            ] as any);
+            vi.mocked(StoredArtifact.findAll).mockResolvedValue([
+                { id: 'f1', phase: 'build', name: 'report.pdf', description: 'Build report', mime_type: 'application/pdf', size_bytes: '42', source: 'daemon' },
+                { id: 'f2', phase: 'review', name: 'answer.png', description: null, mime_type: 'image/png', size_bytes: 7, source: 'hug' },
+            ] as any);
+
+            const task = await A2aInvokeService.get_task('q5', 'r1');
+
+            expect(task.kind).toBe('task');
+            expect(task.status).toEqual({ state: 'completed', timestamp: new Date(1_764_000_000_000).toISOString() });
+            expect(task.artifacts).toEqual([
+                { artifactId: 'rec:a3', name: 'output', description: 'Final output (phase review)',
+                  parts: [{ kind: 'text', text: 'ship it' }], metadata: { phase: 'review', final: true, truncated: false } },
+                { artifactId: 'rec:a4', name: 'plan.output',
+                  parts: [{ kind: 'text', text: 'the plan' }], metadata: { phase: 'plan', final: false, truncated: false } },
+                { artifactId: 'rec:a2', name: 'build.output',
+                  parts: [{ kind: 'text', text: 'built' }], metadata: { phase: 'build', final: false, truncated: false } },
+                { artifactId: 'f1', name: 'report.pdf', description: 'Build report',
+                  parts: [{ kind: 'file', file: { name: 'report.pdf', mimeType: 'application/pdf', uri: 'https://hub.test/v1/artifacts/download?artifact_id=f1' } }],
+                  metadata: { phase: 'build', size_bytes: 42 } },
+                { artifactId: 'run:run-5', name: 'run', parts: [{ kind: 'data', data: { run_id: 'run-5', status: 'completed' } }] },
+            ]);
+            expect(RunArtifact.findAll).toHaveBeenCalledWith(expect.objectContaining({ where: { run_id: 'run-5', kind: 'output' } }));
+        });
+
+        it('caps output text and leaves out later outputs past the task total', async () => {
+            const big = 'x'.repeat(300 * 1024);
+            vi.mocked(RunPhase.findAll).mockResolvedValue(
+                Array.from({ length: 6 }, (_, i) => ({ phase: `p${i}`, sequence: i })) as any,
+            );
+            vi.mocked(RunArtifact.findAll).mockResolvedValue(
+                Array.from({ length: 6 }, (_, i) => ({ id: `r${i}`, phase: `p${i}`, kind: 'output', content: big })) as any,
+            );
+
+            const task = await A2aInvokeService.get_task('q5', 'r1');
+            const outputs = task.artifacts!.filter((a) => a.artifactId.startsWith('rec:'));
+            const text_len = outputs.reduce((n, a) => n + (a.parts[0] as { text: string }).text.length, 0);
+
+            expect(outputs[0]).toMatchObject({ name: 'output', metadata: { phase: 'p5', final: true, truncated: true } });
+            expect((outputs[0].parts[0] as { text: string }).text).toHaveLength(256 * 1024);
+            expect(text_len).toBeLessThanOrEqual(1024 * 1024);
+            expect(outputs.map((a) => a.metadata?.phase)).toEqual(['p5', 'p0', 'p1', 'p2']);
+            expect(outputs[0].metadata?.omitted_phase_outputs).toEqual(['p3', 'p4']);
+        });
+
+        it('keeps the queue result and gives no run outputs for a failed task', async () => {
+            vi.mocked(QueueService.get).mockResolvedValue({ ...completed_item, status: 'failed', error: 'boom' } as any);
+            vi.mocked(Run.findByPk).mockResolvedValue({ state: 'failed' } as any);
+            vi.mocked(RunArtifact.findAll).mockResolvedValue([{ id: 'a1', phase: 'plan', kind: 'output', content: 'x' }] as any);
+
+            const task = await A2aInvokeService.get_task('q5', 'r1');
+            expect(task.status.state).toBe('failed');
+            expect(task.artifacts).toBeUndefined();
+            expect(RunArtifact.findAll).not.toHaveBeenCalled();
+        });
+
+        it('a run with no outputs still returns the queue result and the run reference', async () => {
+            vi.mocked(QueueService.get).mockResolvedValue({ ...completed_item, results: [{ ok: true }] } as any);
+            vi.mocked(RunArtifact.findAll).mockResolvedValue([]);
+            vi.mocked(StoredArtifact.findAll).mockResolvedValue([]);
+
+            const task = await A2aInvokeService.get_task('q5', 'r1');
+            expect(task.artifacts?.map((a) => a.artifactId)).toEqual(['result:q5', 'run:run-5']);
+        });
     });
 
     it('notify_member creates in-app notification for realm member', async () => {

@@ -136,6 +136,7 @@ vi.mock('../../src/services/queue.service.js', () => ({
             ...patch,
         })),
         create: vi.fn(),
+        settle_for_run: vi.fn(async () => 1),
     },
 }));
 
@@ -427,6 +428,8 @@ describe('DispatchService.cancel_run', () => {
         const result = await DispatchService.cancel_run('run-no-daemon', [], 'user-1');
         expect(result).toEqual({ cancelled: true, mode: 'hub_terminated' });
         expect(mock_enqueue).not.toHaveBeenCalled();
+        // The run ended Hub-side: its queue item, if any, ends with it (PLAN-a2a-svantic A1.1).
+        expect(QueueService.settle_for_run).toHaveBeenCalled();
     });
 
     it('hub-terminates when daemon row is missing', async () => {
