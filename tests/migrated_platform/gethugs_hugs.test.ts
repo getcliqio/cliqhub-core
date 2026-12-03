@@ -25,6 +25,7 @@ import { crash_and_emit } from '../../src/services/run_reaper.service.js';
 import { seed_default_roles_for_org } from '../../src/models/migrations/migrate_org_roles.js';
 import { gethugs_partner } from '../../src/services/gethugs.service.js';
 import { reset_gethugs_builtins } from '../../src/services/gethugs_hugs.js';
+import { ensure_personal_channel } from '../../src/services/per_user_channel.service.js';
 import { gethugs_reconcile } from '../../src/services/gethugs_reconcile.js';
 import { HugsService } from '../../src/services/hugs.service.js';
 import { HugBundlesService } from '../../src/services/hug_bundles.service.js';
@@ -288,6 +289,41 @@ describe.skipIf(!has_postgres)('asking through getHugs', () => {
             const other = await open({ channels: ['reviewers'] });
             await gethugs_notify({ type: 'hug.cancelled', hug: { id: await gid(other.hug_id) }, seq: 1, reason: 'The run ended' });
             expect((await items(o.bob.id, other.hug_id)).map((i) => i.event)).toEqual(['hug.asked', 'hug.cancelled']);
+        });
+
+        it('a rule gets an event about the Hug, not the Hug: what happened, no link to it — the people asked keep theirs', async () => {
+            const watch = await NotificationService.create_channel({ realm_id: o.realm_id, name: 'watch', destinations: [{ type: 'email', address: 'watch@cliq.test' }] });
+            const now = Date.now();
+            await NotificationRule.create({ id: randomUUID(), realm_id: o.realm_id, org_id: null, team_slug: null, event: 'hug.*', channel_id: watch.id, priority: 0, created_at: now, updated_at: now } as never);
+            const { hug_id } = await open({ channels: ['reviewers'] });
+            await gethugs_notify({ id: 'evt_r1', type: 'hug.reminded', hug: { id: await gid(hug_id) }, seq: null, unanswered: [bob_ref()] });
+            const watched = emailed('watch@cliq.test');
+            expect(watched.map((m) => m.subject)).toEqual(['[CliqHub] Hug asked: Ship it?', '[CliqHub] Hug reminder sent: Ship it?']);
+            for (const m of watched) {
+                const body = `${m.text ?? ''}\n${m.html ?? ''}`;
+                expect(body).not.toContain(`/hugs/${hug_id}`);
+                expect(body).not.toMatch(/Answer in CliqHub|your input/i);
+            }
+            // The person asked still gets the Hug: its link, and the reminder in their own words.
+            const bob = await items(o.bob.id, hug_id);
+            expect(bob.map((i) => [i.event, i.title])).toEqual([['hug.asked', 'Hug asked: Ship it?'], ['hug.reminded', 'Reminder: Ship it?']]);
+            expect(bob[1]!.url).toMatch(new RegExp(`/hugs/${hug_id}$`));
+        });
+
+        it('someone asked who also hears the event through a rule gets both: the event (no link to the Hug) and their Hug', async () => {
+            await ensure_personal_channel(o.bob.id, o.bob.username); // as people normally have (Settings › How to reach me)
+            const members = await NotificationService.ensure_realm_members_channel(o.realm_id);
+            const now = Date.now();
+            await NotificationRule.create({ id: randomUUID(), realm_id: o.realm_id, org_id: null, team_slug: null, event: 'hug.*', channel_id: members.id, priority: 0, created_at: now, updated_at: now } as never);
+            const { hug_id } = await open({ channels: ['reviewers'] });
+            // Bob gets both; neither stands in for the other. His Hug: its id and link, to answer.
+            expect(await items(o.bob.id, hug_id)).toEqual([{ event: 'hug.asked', title: 'Hug asked: Ship it?', done: false, url: expect.stringMatching(new RegExp(`/hugs/${hug_id}$`)) }]);
+            // The event, to the realm (Bob sees it as a member): what happened, no Hug id, no link to it.
+            const realm_rows = await InAppNotification.findAll({ where: { realm_id: o.realm_id, user_id: null, event: 'hug.asked' } as never, raw: true });
+            expect(realm_rows.map((r) => r.title)).toEqual(['Hug asked: Ship it?']);
+            const event = JSON.parse(realm_rows[0]!.payload_json) as { hug_id?: string; url?: string };
+            expect(event.hug_id).toBeUndefined();
+            expect(event.url ?? '').not.toContain('/hugs/');
         });
 
         it('a Hug’s updates reach the people it asks even if they had switched one — or everything — off (PLAN §S)', async () => {

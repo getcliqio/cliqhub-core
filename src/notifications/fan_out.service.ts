@@ -203,7 +203,8 @@ export class NotificationFanOutService {
 	 * - **The people it asked** (`hugs.audience.people`), each their own way — their personal channel (in-app, email,
 	 *   Slack, webhooks), unless they switched the event off or can't see the realm. A reminder reaches only those getHugs
 	 *   says haven't answered (`payload.unanswered_user_ids`).
-	 * - **Rules** on the event (e.g. `#approvals` for awareness), like any event.
+	 * - **Rules** on the event (e.g. `#approvals` for awareness), like any event — but they get an event about the Hug, not
+	 *   the Hug: only the people it asked can open it, so a rule's copy has no link to it (see `hug_event_copy`).
 	 *
 	 * The payload carries `hug_id`; the event's `realm_id` and `run_id` are the Hug's.
 	 */
@@ -218,6 +219,12 @@ export class NotificationFanOutService {
 		const people = reminder ? asked.filter((id) => unanswered.has(id)) : asked;
 
 		const payload = await to_payload(event);
+		const about = hug_event_copy(payload);
+		// The rules' event and the people's Hug are different messages: neither stands in for the other, so each keeps its
+		// own once-per-person count (someone asked who also hears the event through a rule gets both).
+		const rule_sends = new EventSends();
+		rule_sends.event = event.type;
+		rule_sends.realm_id = event.realm_id?.trim() || null;
 		const sends = new EventSends();
 		sends.event = event.type;
 		sends.realm_id = event.realm_id?.trim() || null;
@@ -231,10 +238,10 @@ export class NotificationFanOutService {
 			const channels = await realm_members_for_org_channel(await NotificationService.find_enabled_channels(rule_ids), event.realm_id ?? null);
 			for (const channel of channels) {
 				const owner = (channel as { user_id?: string | null }).user_id;
-				if (owner && (!await sends.may_receive(String(owner)) || await sends.person_off(String(owner)))) continue;
+				if (owner && (!await rule_sends.may_receive(String(owner)) || await rule_sends.person_off(String(owner)))) continue;
 				const members_way = MEMBERS_CHANNEL_KEYS.has(String((channel as { system_key?: unknown }).system_key ?? ''));
-				let ok = await deliver_destinations(parse_channel_destinations(channel), payload, new Set(), { channel_id: channel.id, sends }, (channel as unknown as { secret: string | null }).secret ?? null);
-				if (members_way && await deliver_to_members_their_way(channel, payload, sends)) ok = true;
+				let ok = await deliver_destinations(parse_channel_destinations(channel), about, new Set(), { channel_id: channel.id, sends: rule_sends }, (channel as unknown as { secret: string | null }).secret ?? null);
+				if (members_way && await deliver_to_members_their_way(channel, about, rule_sends)) ok = true;
 				count(ok);
 			}
 		}
@@ -712,6 +719,21 @@ function default_message(
 	if (event.phase?.trim()) bits.push(event.phase.trim());
 	if (bits.length > 0) return bits.join(' · ');
 	return raw || event.type;
+}
+
+/**
+ * What a rule gets about a Hug: an event — what happened — not the Hug, which only the people it asked can open. No
+ * `hug_id` and no link to it, so the inbox and Slack treat it as any run event (a link to the run). Asked and reminded
+ * say what happened rather than asking the reader.
+ */
+export function hug_event_copy(p: NotificationPayload): NotificationPayload {
+	const { hug_id: _hug_id, url: _url, url_label: _label, ...rest } = p as NotificationPayload & { hug_id?: unknown; url?: unknown; url_label?: unknown };
+	const title = typeof p.hug_title === 'string' ? p.hug_title : '';
+	const asked_by = typeof p.asked_by === 'string' && p.asked_by ? p.asked_by : 'A run';
+	const words = p.event === 'hug.asked' ? { title: `Hug asked: ${title}`, message: `${asked_by} asked for input.` }
+		: p.event === 'hug.reminded' ? { title: `Hug reminder sent: ${title}`, message: 'Still waiting for an answer.' }
+		: null;
+	return { ...rest, ...(words ?? {}) } as NotificationPayload;
 }
 
 async function to_payload(event: SubmittedEvent): Promise<NotificationPayload> {

@@ -86,7 +86,8 @@ const MAX_LINE = 140;
  */
 export function slack_message(p: NotificationPayload): SlackMessage {
 	const title = (typeof p.title === 'string' && p.title.trim()) || String(p.event ?? 'CliqHub');
-	const is_hug = String(p.event ?? '').startsWith('hug.');
+	// A Hug's own message (to the people it asked) carries its id; an event about a Hug (a rule's) is drawn like any event.
+	const is_hug = String(p.event ?? '').startsWith('hug.') && typeof p.hug_id === 'string' && p.hug_id !== '';
 	let full = typeof p.message === 'string' ? p.message.trim() : '';
 	// A Hug's line names who asks ("@cliq/hello-ask · run 3da3f1c7 asks for your input."): Slack's first line already
 	// says the team and run, so here it's just "Asks for your input." (email and the inbox keep the whole line).
