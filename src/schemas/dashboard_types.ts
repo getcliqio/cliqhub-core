@@ -19,6 +19,7 @@ export const DashboardOrgIdField = z.string().uuid().describe(
 /** POST /internal/dashboard/summary */
 export const DashboardSummaryInput = z.object({
     org_id: DashboardOrgIdField,
+    realm_id: z.string().min(1).optional().describe('Only this realm of the org (one the caller may view); every realm when omitted'),
 });
 export type DashboardSummaryInput = z.infer<typeof DashboardSummaryInput>;
 

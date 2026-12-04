@@ -271,6 +271,26 @@ describe.skipIf(!has_postgres)('RunService lifecycle events', () => {
         expect((await Run.findByPk(ended, { raw: true }))!.lease_expires_at ?? null).toBeNull();
     });
 
+    it('list_recent ended_since_ms: runs that ended since then, by end time (the dashboard’s last 24 hours)', async () => {
+        const recent = await RunService.create(workspace_id, team_id, { realm_id, daemon_id, run_name: 'lc-ended-recent' });
+        const old = await RunService.create(workspace_id, team_id, { realm_id, daemon_id, run_name: 'lc-ended-old' });
+        const live = await RunService.create(workspace_id, team_id, { realm_id, daemon_id, run_name: 'lc-ended-live' });
+        await RunService.complete(recent, 'cancelled');
+        await RunService.complete(old, 'completed');
+        // Started long ago and ended just now still counts; ended two days ago doesn't.
+        await Run.update({ started_at: Date.now() - 3 * 86_400_000 }, { where: { run_id: recent } });
+        await Run.update({ completed_at: Date.now() - 2 * 86_400_000 }, { where: { run_id: old } });
+
+        const since = Date.now() - 86_400_000;
+        const { runs } = await RunService.list_recent(50, undefined, {
+            site_admin: true, realm_id, state: ['completed', 'failed', 'crashed', 'cancelled'], ended_since_ms: since,
+        });
+        const ids = runs.map((r) => r.run_id);
+        expect(ids).toContain(recent);
+        expect(ids).not.toContain(old);
+        expect(ids).not.toContain(live);
+    });
+
     it('skips emit when run has no realm_id (nothing to route to)', async () => {
         const run_id = await RunService.create(workspace_id, team_id, {
             daemon_id, run_name: 'lc-no-realm',

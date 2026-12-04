@@ -10,13 +10,11 @@ import type { Request } from 'express';
 import { realm_levels } from '../auth/route_policy/visible.js';
 import { Op } from 'sequelize';
 import { BaseController } from './base_controller.js';
-import { DaemonTeamRepository } from '../repositories/daemon_team_repository.js';
 import { RunRepository } from '../repositories/run_repository.js';
 import { InAppNotificationRepository } from '../repositories/in_app_notification_repository.js';
 import { RealmMemberRepository } from '../repositories/realm_member_repository.js';
 import { RealmRepository } from '../repositories/realm_repository.js';
 
-const _dt_repo_dc = new DaemonTeamRepository();
 const _run_repo_dc = new RunRepository();
 const _ian_repo = new InAppNotificationRepository();
 const _realm_member_repo_dc = new RealmMemberRepository();
@@ -41,32 +39,41 @@ function as_ms(value: unknown): number | null {
     return null;
 }
 
-function map_run_row(
-    r: {
-        run_id: string;
-        run_name?: string | null;
-        state: string;
-        team_id?: string | null;
-        team_label?: string | null;
-        daemon_id?: string | null;
-        started_at?: number | null;
-        completed_at?: number | null;
-    },
-    realms_by_daemon: Map<string, Array<{ id: string; slug: string }>>,
+/** At most this many runs in the dashboard's table. */
+const DASHBOARD_MAX_RUNS = 100;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const LIVE_STATES = ['running', 'awaiting_input'];
+const ENDED_STATES = ['completed', 'failed', 'crashed', 'cancelled'];
+
+/** A run's status on the dashboard: running or waiting (live), else completed / failed (crashes too) / cancelled. */
+export type DashboardRunStatus = 'running' | 'waiting' | 'completed' | 'failed' | 'cancelled';
+
+/** The dashboard's status for a run state. */
+export function dashboard_status(state: string): DashboardRunStatus {
+    if (state === 'awaiting_input') return 'waiting';
+    if (state === 'completed') return 'completed';
+    if (state === 'failed' || state === 'crashed') return 'failed';
+    if (state === 'cancelled') return 'cancelled';
+    return 'running';
+}
+
+/** One row of the dashboard's table. The phase is where a live run is, or where a failed or cancelled one stopped. */
+function to_dashboard_run(
+    r: { run_id: string; run_name?: string | null; state: string; team_id?: string | null; team_label?: string | null; realm_id?: string | null; current_phase?: string | null; started_at?: unknown; completed_at?: unknown },
+    realm_slug: Map<string, string>,
 ) {
-    const realms = r.daemon_id ? (realms_by_daemon.get(r.daemon_id) ?? []) : [];
-    const realm = realms[0] ?? null;
+    const status = dashboard_status(r.state);
     return {
         run_id: r.run_id,
-        run_name: r.run_name,
-        state: r.state,
-        team_id: r.team_id,
+        run_name: r.run_name ?? null,
+        status,
+        team_id: r.team_id ?? null,
         team_label: r.team_label ?? null,
-        daemon_id: r.daemon_id ?? null,
-        realm_id: realm?.id ?? null,
-        realm_slug: realm?.slug ?? null,
+        realm_id: r.realm_id ?? null,
+        realm_slug: r.realm_id ? (realm_slug.get(String(r.realm_id)) ?? null) : null,
+        phase: status === 'completed' ? null : (r.current_phase ?? null),
         started_at: as_ms(r.started_at),
-        completed_at: as_ms(r.completed_at),
+        ended_at: status === 'running' || status === 'waiting' ? null : as_ms(r.completed_at),
     };
 }
 
@@ -225,13 +232,13 @@ export class DashboardController extends BaseController {
     }
 
     /**
-     * Product home summary.
-     * Daemons + runs are scoped to realms the caller belongs to
-     * (same visibility as POST /v1/daemons/get and POST /v1/runs/get).
-     * Body `org_id` required (DASH-ORG hard-cut).
+     * The dashboard: what is running, and what ended in the last 24 hours, in one org — or one realm of it
+     * (`realm_id`). Runs are those the caller may view (`runs.view` on their realm). A run is running
+     * (or waiting for people) or finished; a finished run completed, failed (a crash counts) or was cancelled. Counted by when
+     * runs ended, not when they started.
      *
      * @param req - Body: {@link DashboardSummaryInput}
-     * @param res - Flat `{ ok: true, counts, … }`
+     * @param res - Flat `{ ok: true, running, runs_24h, runs, runs_total }`
      */
     async summary(
         req: FlatApiRequest<DashboardSummaryInput, DashboardFields>,
@@ -244,161 +251,33 @@ export class DashboardController extends BaseController {
             return;
         }
 
-        // Zod SoT — org_id required; never invent from X-Org-Id.
+        // Zod SoT — org_id required; never invent from X-Org-Id. (PLAN-dashboard.md)
         const body = this.parse_body(DashboardSummaryInput, req);
-        // Route policy: member of body.org_id.
-        const org_id = body.org_id;
+        // Route policy: member of body.org_id. The realm narrows within the realms the caller may view in that org.
+        const scope = { user_id, org_id: body.org_id, ...(body.realm_id ? { realm_id: body.realm_id } : {}) };
+        const ended_since_ms = Date.now() - DAY_MS;
 
-        const day_ago = Date.now() - 24 * 60 * 60 * 1000;
-        const daemon_ids = await RealmService.list_daemon_ids_for_user_in_org(user_id, org_id);
-        const run_where_base = daemon_ids.length > 0
-            ? { daemon_id: { [Op.in]: daemon_ids } }
-            : null;
-
-        const [
-            team_count,
-            daemons,
-            recent,
-            live_running,
-            live_awaiting,
-            active_run_count,
-            awaiting_input_count,
-            failed_24h_count,
-            completed_24h_count,
-            run_count,
-        ] = await Promise.all([
-            _dt_repo_dc.find_count(),
-            DaemonService.list(user_id, { org_id }),
-            RunService.list_recent(10, undefined, { user_id, org_id }),
-            RunService.list_recent(8, undefined, { user_id, state: 'running', org_id }),
-            RunService.list_recent(8, undefined, { user_id, state: 'awaiting_input', org_id }),
-            run_where_base
-                ? _run_repo_dc.find_count_q({
-                    where: {
-                        ...run_where_base,
-                        state: { [Op.in]: ['running', 'awaiting_input'] },
-                    },
-                })
-                : Promise.resolve(0),
-            run_where_base
-                ? _run_repo_dc.find_count_q({
-                    where: { ...run_where_base, state: 'awaiting_input' },
-                })
-                : Promise.resolve(0),
-            run_where_base
-                ? _run_repo_dc.find_count_q({
-                    where: {
-                        ...run_where_base,
-                        state: { [Op.in]: ['failed', 'crashed'] },
-                        started_at: { [Op.gte]: day_ago },
-                    },
-                })
-                : Promise.resolve(0),
-            run_where_base
-                ? _run_repo_dc.find_count_q({
-                    where: {
-                        ...run_where_base,
-                        state: 'completed',
-                        started_at: { [Op.gte]: day_ago },
-                    },
-                })
-                : Promise.resolve(0),
-            run_where_base
-                ? _run_repo_dc.find_count_q({ where: run_where_base })
-                : Promise.resolve(0),
+        const [live, ended, completed, failed, cancelled] = await Promise.all([
+            RunService.list_recent(DASHBOARD_MAX_RUNS, undefined, { ...scope, state: LIVE_STATES, sort_by: 'started_at', sort_dir: 'desc' }),
+            RunService.list_recent(DASHBOARD_MAX_RUNS, undefined, { ...scope, state: ENDED_STATES, ended_since_ms, sort_by: 'last_updated_at', sort_dir: 'desc' }),
+            RunService.list_recent(1, undefined, { ...scope, state: ['completed'], ended_since_ms }),
+            RunService.list_recent(1, undefined, { ...scope, state: ['failed', 'crashed'], ended_since_ms }),
+            RunService.list_recent(1, undefined, { ...scope, state: ['cancelled'], ended_since_ms }),
         ]);
 
-        const live_enriched = [...live_awaiting.runs, ...live_running.runs]
-            .sort((a, b) => (as_ms(b.started_at) ?? 0) - (as_ms(a.started_at) ?? 0))
-            .slice(0, 8);
-
-        const realm_daemon_ids = [...new Set([
-            ...recent.runs.map((r: { daemon_id?: string | null }) => r.daemon_id),
-            ...live_enriched.map((r: { daemon_id?: string | null }) => r.daemon_id),
-        ].filter((id): id is string => Boolean(id)))];
-        const realms_by_daemon = await RealmService.list_realms_by_daemon_ids(realm_daemon_ids);
-
-        const { realms: member_realms } = await RealmService.list_for_user(user_id, { org_id });
-        const daemons_online = daemons.daemons.filter((d) => d.status === 'online').length;
-        const daemons_stale = daemons.daemons.filter((d) => d.status === 'stale').length;
-        const daemons_offline = daemons.daemons.filter((d) => d.status === 'offline').length;
-
-        const mapped_recent = recent.runs.map((r) => map_run_row(r, realms_by_daemon));
-        const mapped_live = live_enriched.map((r) => map_run_row(r, realms_by_daemon));
-
-        const suggested_teams: Array<{
-            team_id: string | null;
-            label: string;
-            scope: string;
-            name: string;
-            last_seen_at: number | null;
-            last_daemon_id: string | null;
-        }> = [];
-        const seen_teams = new Set<string>();
-        for (const r of [...mapped_live, ...mapped_recent]) {
-            const label = r.team_label?.trim();
-            if (!label) continue;
-            const match = label.match(/^@([^/]+)\/(.+)$/);
-            if (!match) continue;
-            const key = label.toLowerCase();
-            if (seen_teams.has(key)) continue;
-            seen_teams.add(key);
-            suggested_teams.push({
-                team_id: r.team_id ?? null,
-                label,
-                scope: match[1],
-                name: match[2],
-                last_seen_at: r.started_at,
-                last_daemon_id: r.daemon_id ?? null,
-            });
-            if (suggested_teams.length >= 6) break;
-        }
-
-        const oldest_awaiting = mapped_live
-            .filter((r) => r.state === 'awaiting_input' && r.started_at)
-            .sort((a, b) => (a.started_at ?? 0) - (b.started_at ?? 0))[0];
-
-        const last_completed = mapped_recent.find((r) => r.state === 'completed') ?? null;
+        const rows = [...live.runs, ...ended.runs].slice(0, DASHBOARD_MAX_RUNS);
+        const realm_ids = [...new Set(rows.map((r) => r.realm_id).filter((id): id is string => Boolean(id)))];
+        const realms = realm_ids.length
+            ? await _realm_repo_dc.find_all_q({ where: { id: { [Op.in]: realm_ids } } as never, attributes: ['id', 'slug'], raw: true }) as unknown as Array<{ id: string; slug: string }>
+            : [];
+        const realm_slug = new Map(realms.map((r) => [String(r.id), r.slug]));
 
         res.json({
             ok: true,
-            scope: {
-                /** Home aggregates across every realm the caller is a member of. */
-                mode: 'all_member_realms',
-                daemon_count: daemon_ids.length,
-            },
-            counts: {
-                teams: team_count,
-                runs: run_count,
-                active_runs: active_run_count,
-                awaiting_input: awaiting_input_count,
-                failed_24h: failed_24h_count,
-                completed_24h: completed_24h_count,
-                daemons_online,
-                daemons_stale,
-                daemons_offline,
-                daemons_total: daemons.total,
-                realms: member_realms.length,
-            },
-            attention: {
-                awaiting_input: awaiting_input_count,
-                failed_24h: failed_24h_count,
-                daemons_offline,
-                daemons_stale,
-                oldest_awaiting_started_at: oldest_awaiting?.started_at ?? null,
-                last_completed_at: last_completed?.completed_at ?? last_completed?.started_at ?? null,
-                last_completed_label: last_completed?.team_label
-                    ?? last_completed?.run_name
-                    ?? null,
-            },
-            realms: member_realms.map((r) => ({
-                id: r.id,
-                slug: r.slug,
-                name: r.name,
-            })),
-            suggested_teams,
-            live_runs: mapped_live,
-            recent_runs: mapped_recent,
+            running: live.total,
+            runs_24h: { total: completed.total + failed.total + cancelled.total, completed: completed.total, failed: failed.total, cancelled: cancelled.total },
+            runs: rows.map((r) => to_dashboard_run(r, realm_slug)),
+            runs_total: live.total + ended.total,
         });
     }
 }

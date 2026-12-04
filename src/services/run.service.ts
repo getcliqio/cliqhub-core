@@ -550,6 +550,8 @@ export class RunService {
             offset?: number;
             since_ms?: number;
             until_ms?: number;
+            /** Runs that ended (`completed_at`) at or after this time (unix ms). */
+            ended_since_ms?: number;
             site_admin?: boolean;
             user_id?: string;
             /**
@@ -628,6 +630,9 @@ export class RunService {
             if (filters.since_ms != null) started[Op.gte] = filters.since_ms;
             if (filters.until_ms != null) started[Op.lte] = filters.until_ms;
             where.started_at = started;
+        }
+        if (filters?.ended_since_ms != null) {
+            where.completed_at = { [Op.gte]: filters.ended_since_ms };
         }
 
         // Server-side text search: run_id / run_name (SQL ILIKE-like).
