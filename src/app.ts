@@ -7,6 +7,7 @@ import { register_routes } from './routes/index.js';
 import { error_handler } from './middleware/error_handler.js';
 import { bind_caller_to_log_context, request_logging_middleware } from './middleware/request_logging.js';
 import { create_auth_middleware } from './middleware/auth_middleware.js';
+import { json_body } from './middleware/json_body.js';
 import {
     check_route_policies,
     create_route_policy_middleware,
@@ -39,7 +40,8 @@ export function create_app(container: Container, opts: CreateAppOptions = {}): e
         }));
     }
 
-    app.use(express.json({ limit: '15mb' }));
+    // Not for raw file uploads (artifacts/upload): a .json file there is the file, not a request body.
+    app.use(json_body('15mb'));
     app.use(request_logging_middleware);
 
     app.use(create_auth_middleware({
