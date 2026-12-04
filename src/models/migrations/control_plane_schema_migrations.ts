@@ -543,27 +543,10 @@ export async function run_core_api_schema_migrations(sq: Sequelize): Promise<voi
                ON cliq."notification_rules" ("realm_id", "team_slug", "event", "channel_id")
                NULLS NOT DISTINCT`);
 
-    // Migrate existing subscriptions → rules (account bindings → global, realm bindings → realm).
-    await run(`
-        INSERT INTO cliq."notification_rules" ("realm_id", "team_slug", "event", "channel_id", "priority", "created_at", "updated_at")
-        SELECT
-            CASE WHEN s."realm_id" IS NOT NULL AND TRIM(s."realm_id") <> '' THEN s."realm_id" ELSE NULL END,
-            NULL,
-            s."event",
-            s."channel_id",
-            0,
-            s."created_at",
-            s."created_at"
-        FROM cliq."notification_subscriptions" s
-        WHERE NOT EXISTS (
-            SELECT 1 FROM cliq."notification_rules" r
-            WHERE r."realm_id" IS NOT DISTINCT FROM
-                  CASE WHEN s."realm_id" IS NOT NULL AND TRIM(s."realm_id") <> '' THEN s."realm_id" ELSE NULL END
-              AND r."team_slug" IS NULL
-              AND r."event" = s."event"
-              AND r."channel_id" = s."channel_id"
-        )
-    `);
+    // Subscriptions → rules was a one-time move (Aug 2026), long done everywhere. It used to run on every boot and
+    // put back any rule people had deleted whose old subscription was still there (Dec 2026: the August
+    // "All realm members" wildcards kept coming back). Nothing reads subscriptions any more; see
+    // migrate_legacy_wildcard_subscriptions for the clean-up.
 
     // v2 Notifications: custom event discovery table
     await run(`CREATE TABLE IF NOT EXISTS cliq."custom_events" (
@@ -1429,6 +1412,7 @@ async function backfill_per_user_channels(sq: Sequelize): Promise<void> {
     await migrate_personal_channel_per_user(sq);
     await migrate_builtin_members_their_way(sq);
     await migrate_org_run_failed_default(sq);
+    await migrate_legacy_wildcard_subscriptions(sq);
     await migrate_run_started_by(sq);
     await migrate_sub_run_started_by(sq);
     await migrate_replaced_sub_runs(sq);
@@ -2498,6 +2482,61 @@ export async function migrate_org_run_failed_default(sq: Sequelize): Promise<voi
         });
     } catch (err) {
         _mig_log.error('org_run_failed_default_migration_failed', { error: (err as Error)?.message ?? String(err) });
+    }
+}
+
+export const LEGACY_WILDCARD_SUBSCRIPTIONS_MIGRATION_KEY = 'migrate.legacy_wildcard_subscriptions_2026_12';
+
+/**
+ * One time (Dec 2026): finishes what {@link migrate_org_run_failed_default} meant to do. The August wildcards on a
+ * realm's "All realm members" (`daemon.*`, `hug.*`, `phase.*`, `realm.*`, `run.*`) were also legacy subscriptions,
+ * and the boot step that copied subscriptions into rules put the rules straight back after that clean-up (and after
+ * every delete in the UI). Deletes those subscriptions, then the rules again (not built in, made before 2026-09-01).
+ * Frozen spec (prod before: 45 subscriptions and 45 rules in 9 realms, both removed by hand on 2026-12-04). Safe to repeat.
+ */
+export async function migrate_legacy_wildcard_subscriptions(sq: Sequelize): Promise<void> {
+    try {
+        const [tables] = await sq.query(
+            `SELECT to_regclass('cliq.settings') AS s, to_regclass('cliq.notification_rules') AS r, to_regclass('cliq.notification_subscriptions') AS n`,
+            { type: QueryTypes.SELECT },
+        ) as Array<{ s: string | null; r: string | null; n: string | null }>;
+        if (!tables?.s || !tables?.r) {
+            _mig_log.info('legacy_wildcard_subscriptions_deferred', { reason: 'tables not created yet' });
+            return;
+        }
+        const done = await sq.query(`SELECT 1 FROM cliq."settings" WHERE "key" = :key`,
+            { replacements: { key: LEGACY_WILDCARD_SUBSCRIPTIONS_MIGRATION_KEY }, type: QueryTypes.SELECT });
+        if (done.length > 0) return;
+
+        const events = ['daemon.*', 'hug.*', 'phase.*', 'realm.*', 'run.*'];
+        let subscriptions_removed = 0;
+        let rules_removed = 0;
+        await sq.transaction(async (transaction) => {
+            if (tables.n) {
+                const subs = await sq.query(
+                    `DELETE FROM cliq."notification_subscriptions" s USING cliq."notification_channels" c
+                     WHERE s."channel_id" = c."id" AND c."system_key" = 'realm.members' AND s."event" IN (:events)
+                     RETURNING s."id"`,
+                    { replacements: { events }, type: QueryTypes.SELECT, transaction },
+                );
+                subscriptions_removed = subs.length;
+            }
+            const rules = await sq.query(
+                `DELETE FROM cliq."notification_rules" nr USING cliq."notification_channels" c
+                 WHERE nr."channel_id" = c."id" AND c."system_key" = 'realm.members'
+                   AND nr."system_key" IS NULL AND nr."event" IN (:events) AND nr."created_at" < 1788220800000
+                 RETURNING nr."id"`,
+                { replacements: { events }, type: QueryTypes.SELECT, transaction },
+            );
+            rules_removed = rules.length;
+            await sq.query(
+                `INSERT INTO cliq."settings" ("key", "value", "updated_at") VALUES (:key, :value, NOW()) ON CONFLICT ("key") DO NOTHING`,
+                { replacements: { key: LEGACY_WILDCARD_SUBSCRIPTIONS_MIGRATION_KEY, value: new Date().toISOString() }, transaction },
+            );
+        });
+        _mig_log.info('legacy_wildcard_subscriptions_migrated', { subscriptions_removed, rules_removed });
+    } catch (err) {
+        _mig_log.error('legacy_wildcard_subscriptions_migration_failed', { error: (err as Error)?.message ?? String(err) });
     }
 }
 
