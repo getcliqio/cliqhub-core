@@ -37,10 +37,13 @@ import { ChannelDestination, NotificationChannel, NotificationRule, Org, Realm, 
 import {
 	BUILTIN_CHANNELS_MIGRATION_KEY,
 	DEFAULT_RULES_MIGRATION_KEY,
+	LEGACY_WILDCARD_SUBSCRIPTIONS_MIGRATION_KEY,
 	ORG_RUN_FAILED_DEFAULT_MIGRATION_KEY,
 	migrate_builtin_channels,
 	migrate_default_rules,
+	migrate_legacy_wildcard_subscriptions,
 	migrate_org_run_failed_default,
+	run_core_api_schema_migrations,
 } from '../../src/models/migrations/control_plane_schema_migrations.js';
 
 const has_postgres = await postgres_reachable();
@@ -248,6 +251,61 @@ describe.skipIf(!has_postgres)('notification defaults (A1)', () => {
 			const left = (await NotificationRule.findAll({ where: { realm_id }, raw: true })).map((r) => `${r.event}|${r.system_key ?? '-'}`).sort();
 			expect(left).toEqual(['hug.review_requested|-', 'run.*|-', 'run.failed|realm.members.run.failed']);
 			expect(await Setting.findByPk(ORG_RUN_FAILED_DEFAULT_MIGRATION_KEY)).toBeTruthy();
+		});
+
+		/** A legacy subscription row (the table predates rules; nothing but migrations touches it). */
+		async function subscription(realm_id: string, channel_id: string, event: string, created_at: number) {
+			await NotificationRule.sequelize!.query(
+				`INSERT INTO cliq."notification_subscriptions" ("id", "realm_id", "channel_id", "event", "scope", "created_at")
+				 VALUES (:id, :realm_id, :channel_id, :event, 'realm', :created_at)`,
+				{ replacements: { id: randomUUID(), realm_id, channel_id, event, created_at } },
+			);
+		}
+		const subscriptions_of = async (realm_id: string) => ((await NotificationRule.sequelize!.query(
+			`SELECT "event" FROM cliq."notification_subscriptions" WHERE "realm_id" = :realm_id ORDER BY "event"`,
+			{ replacements: { realm_id }, type: 'SELECT' as never },
+		)) as Array<{ event: string }>).map((s) => s.event);
+
+		it('a rule deleted while its old subscription is still there stays deleted across a boot', async () => {
+			const realm_id = await new_realm();
+			const channel_id = realm_members_channel_id(realm_id);
+			await subscription(realm_id, channel_id, 'phase.*', Date.UTC(2026, 7, 20));
+			await NotificationRule.destroy({ where: { realm_id, event: 'phase.*' } });
+
+			await run_core_api_schema_migrations(NotificationRule.sequelize!);
+
+			expect(await NotificationRule.count({ where: { realm_id, event: 'phase.*' } })).toBe(0);
+			await NotificationRule.sequelize!.query(`DELETE FROM cliq."notification_subscriptions" WHERE "realm_id" = :realm_id`, { replacements: { realm_id } });
+		});
+
+		it('the one-time clean-up removes the August wildcard subscriptions and their rules, keeps others, once', async () => {
+			const realm_id = await new_realm();
+			const channel_id = realm_members_channel_id(realm_id);
+			const august = Date.UTC(2026, 7, 20);
+			const now = Date.now();
+			for (const e of ['daemon.*', 'hug.*', 'phase.*', 'realm.*', 'run.*']) {
+				await subscription(realm_id, channel_id, e, august);
+				await NotificationRule.create({
+					id: randomUUID(), realm_id, org_id: null, team_slug: null, event: e, channel_id, priority: 0, recipients: null,
+					system_key: null, locked: false, lock_reason: null, enabled: true, created_at: august, updated_at: august,
+				} as never);
+			}
+			await subscription(realm_id, channel_id, 'run.failed', august);   // not a wildcard: stays
+			await NotificationRule.create({                                     // someone added this later: stays
+				id: randomUUID(), realm_id, org_id: null, team_slug: null, event: 'hug.*', channel_id, priority: 0, recipients: null,
+				system_key: null, locked: false, lock_reason: null, enabled: true, created_at: now, updated_at: now,
+			} as never);
+
+			await Setting.destroy({ where: { key: LEGACY_WILDCARD_SUBSCRIPTIONS_MIGRATION_KEY } });
+			await migrate_legacy_wildcard_subscriptions(NotificationRule.sequelize!);
+			await subscription(realm_id, channel_id, 'phase.*', august);
+			await migrate_legacy_wildcard_subscriptions(NotificationRule.sequelize!); // once
+
+			expect(await subscriptions_of(realm_id)).toEqual(['phase.*', 'run.failed']);
+			const left = (await NotificationRule.findAll({ where: { realm_id, event: { [Op.like]: '%.*' } }, raw: true })).map((r) => r.event);
+			expect(left).toEqual(['hug.*']);
+			expect(await Setting.findByPk(LEGACY_WILDCARD_SUBSCRIPTIONS_MIGRATION_KEY)).toBeTruthy();
+			await NotificationRule.sequelize!.query(`DELETE FROM cliq."notification_subscriptions" WHERE "realm_id" = :realm_id`, { replacements: { realm_id } });
 		});
 
 		it('the one-time migration adds the fixed rule to every realm once and leaves the realm\'s other rules', async () => {
