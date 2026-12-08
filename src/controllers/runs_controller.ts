@@ -9,6 +9,7 @@
  */
 
 import { BaseController } from './base_controller.js';
+import { ScheduleService } from '../services/schedule.service.js';
 import { RunHistoryService } from '../services/run_history.service.js';
 import { UserRefs } from '../services/user_refs.service.js';
 import { get_logger } from '../lib/log.js';
@@ -59,16 +60,32 @@ function started_by_id(row: unknown): string | null {
     return typeof v === 'string' && v ? v : null;
 }
 
+/** A string column of a run row (model instance or plain), or null. */
+function row_field(row: unknown, key: string): string | null {
+    const plain = typeof (row as { toJSON?: () => unknown })?.toJSON === 'function'
+        ? (row as { toJSON: () => Record<string, unknown> }).toJSON()
+        : row as Record<string, unknown> | null;
+    const v = plain?.[key];
+    return typeof v === 'string' && v ? v : null;
+}
+
 export class RunController extends BaseController {
     private map_runs(rows: unknown[]): RunData[] {
         return rows.map((r) => to_run_data(r as Parameters<typeof to_run_data>[0]));
     }
 
-    /** Each run's `started_by` person, from the rows' `started_by` user ids (one user read for the page). */
+    /**
+     * Each run's `started_by` person (one user read for the page), and the schedule that started it
+     * (PLAN-scheduled-runs.md; one schedule read for the page).
+     */
     private async with_started_by(rows: unknown[], items: RunData[]): Promise<RunData[]> {
         const ids = rows.map((r) => started_by_id(r));
-        const refs = await UserRefs.by_ids(ids);
-        return items.map((d, i) => ({ ...d, started_by: UserRefs.pick(refs, ids[i]) }));
+        const schedule_ids = rows.map((r) => row_field(r, 'schedule_id'));
+        const [refs, names] = await Promise.all([UserRefs.by_ids(ids), ScheduleService.names(schedule_ids.filter((x): x is string => Boolean(x)))]);
+        return items.map((d, i) => {
+            const sid = schedule_ids[i];
+            return { ...d, started_by: UserRefs.pick(refs, ids[i]), schedule: sid ? { id: sid, name: names.get(sid) ?? null } : null };
+        });
     }
 
     private map_phases(rows: unknown[]): RunPhaseData[] {

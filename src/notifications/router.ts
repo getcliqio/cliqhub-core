@@ -26,7 +26,8 @@ function is_realm_event(event: SubmittedEvent): boolean {
 		t.startsWith('custom.') ||
 		// A Hug's events are ordinary events, for rules: the people a Hug asks get its notices from the Hug itself
 		// (PLAN-resources-not-events.md step 3).
-		t.startsWith('hug.')
+		t.startsWith('hug.') ||
+		t.startsWith('schedule.')
 	) return true;
 
 	if (t === 'notification.test' || t === 'notification.failed') {

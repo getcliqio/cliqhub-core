@@ -42,6 +42,7 @@ export interface Seed {
     run_a1: string;
     run_b1: string;
     hug_a1: string;
+    schedule_a1: string;
     artifact_a1: string;
     event_a1: string;
     custom_event_a1: string;
@@ -152,6 +153,8 @@ export async function seed_authz(app: Express | Server): Promise<Seed> {
         id: hug_a1, run_id: run_a1, phase: 'p', daemon_id: 'authz-daemon', realm_id: A1, org_id: acme, title: 'Authz',
         params: {}, channels: ['a1'], status: 'open', expires_at: new Date(now + 3_600_000), gethugs_id: `hug_azh${stamp}`, gethugs_workspace_id: 'ws_authz',
     } as never);
+    const schedule_a1 = randomUUID();
+    await Hug.sequelize!.query(`INSERT INTO cliq.schedules (id, realm_id, name, team_id, cron, timezone, owner_id, created_by, created_at, updated_at) VALUES (:id, :realm_id, 'Authz', :team, '0 9 * * *', 'UTC', :o, :o, :now, :now)`, { replacements: { id: schedule_a1, realm_id: A1, team: randomUUID(), o: sam.id, now } });
     const artifact_a1 = randomUUID();
     await StoredArtifact.create({ id: artifact_a1, run_id: run_a1, phase: 'p', name: 'a.txt', mime_type: 'text/plain', size_bytes: 1, storage_key: `authz/${stamp}`, created_at: now } as never);
     const event_a1 = `aze${stamp}`;
@@ -190,6 +193,7 @@ export async function seed_authz(app: Express | Server): Promise<Seed> {
         await HubEvent.destroy({ where: { id: event_a1 } });
         await StoredArtifact.destroy({ where: { id: artifact_a1 } });
         await Hug.destroy({ where: { id: hug_a1 } });
+        await Hug.sequelize!.query('DELETE FROM cliq.schedules WHERE id = :id', { replacements: { id: schedule_a1 } });
         await Run.destroy({ where: { run_id: { [Op.in]: [run_a1, run_b1] } } });
         await Workspace.destroy({ where: { id: workspace_a1 } });
         await Daemon.destroy({ where: { id: daemon_a1 } });
@@ -216,7 +220,7 @@ export async function seed_authz(app: Express | Server): Promise<Seed> {
         token: { sam: sam.token, olivia: olivia.token, adam: adam.token, omar: omar.token, mia: mia.token, nora: nora.token, ben: ben.token, dA, dB, sdA },
         user: { sam: sam.id, olivia: olivia.id, adam: adam.id, omar: omar.id, mia: mia.id, nora: nora.id, ben: ben.id },
         acme, beta, A1, A2, B1,
-        run_a1, run_b1, hug_a1, artifact_a1, event_a1, custom_event_a1, daemon_a1, workspace_a1,
+        run_a1, run_b1, hug_a1, schedule_a1, artifact_a1, event_a1, custom_event_a1, daemon_a1, workspace_a1,
         channel_a1, channel_acme, rule_a1, rule_acme, invite_acme, team_public, team_private,
         signup, track: (u: string) => { usernames.push(u); },
         cleanup,

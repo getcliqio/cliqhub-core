@@ -1055,6 +1055,8 @@ export class RunService {
             origin?: string;
             /** The person who started it (Hub submitter, or the person behind the creating token). Kept once set. */
             started_by?: string | null;
+            /** The schedule that started it (PLAN-scheduled-runs.md). */
+            schedule_id?: string | null;
         },
     ): Promise<string> {
         log.debug('create', { workspace_id, team_id, daemon_id: opts?.daemon_id });
@@ -1166,6 +1168,7 @@ export class RunService {
             context_labels: context_labels_json,
             notify_channels: notify_channels_json,
             started_by: opts?.started_by ?? null,
+            schedule_id: opts?.schedule_id ?? null,
             started_at: now,
             completed_at: null,
             error: null,

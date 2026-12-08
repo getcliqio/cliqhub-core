@@ -82,6 +82,14 @@ export const ROUTE_POLICY: Record<string, Policy> = {
     'POST /v1/daemons/get': scope({ realm: { from: REALM, level: 'view', perm: 'daemons.view' }, org: { from: ORG, perm: 'daemons.view' }, otherwise: 'none' }),
     // A run's Hugs, seen like the run (runs.view on its realm).
     'POST /v1/hugs/get': record('run', 'body.run_id', 'view', { perm: 'runs.view' }),
+    // Scheduled runs (PLAN-scheduled-runs.md): seen like the realm's runs; created and fired like a run start. The
+    // service checks who may change one (its owner, or a realm admin).
+    'POST /v1/schedules/get': realm(REALM, 'view', { perm: 'runs.view' }),
+    'POST /v1/schedules/get_by_id': record('schedule', 'body.schedule_id', 'view', { perm: 'runs.view' }),
+    'POST /v1/schedules/create': realm(REALM, 'operate', { perm: 'teams.run' }),
+    'POST /v1/schedules/update': record('schedule', 'body.schedule_id', 'operate', { perm: 'teams.run' }),
+    'POST /v1/schedules/delete': record('schedule', 'body.schedule_id', 'operate', { perm: 'teams.run' }),
+    'POST /v1/schedules/run_now': record('schedule', 'body.schedule_id', 'operate', { perm: 'teams.run' }),
     'POST /v1/runs/get': scope({ realm: { from: REALM, level: 'view', perm: 'runs.view' }, org: { from: ORG, perm: 'runs.view' }, otherwise: 'none', handler: 'other filters stay inside visible realms (S5)' }),
     'POST /v1/runs/get_logs': scope({ realm: { from: REALM, level: 'view', perm: 'runs.view' }, otherwise: 'none', handler: 'run_ids / daemon_ids filtered to visible realms' }),
     'POST /v1/workspaces/get': scope({ realm: { from: REALM, level: 'view' }, otherwise: 'none' }),

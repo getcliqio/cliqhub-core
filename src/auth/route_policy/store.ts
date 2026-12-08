@@ -8,6 +8,8 @@ import {
     Hug, Org, OrgMember, OrgRole, Realm, RealmInvite, RealmMember, Run,
     RunArtifact, StoredArtifact, Team, Workspace,
 } from '../../models/index.js';
+import { QueryTypes } from 'sequelize';
+import { get_sequelize } from '../../db/sequelize.js';
 import { DEFAULT_ROLES } from '../permissions.js';
 import type { AccessStore, OrgRoleInfo, RealmInfo, RecordScope, RequestLike } from './engine.js';
 import { read_field } from './engine.js';
@@ -109,6 +111,11 @@ export class SequelizeAccessStore implements AccessStore {
                 // Seen like its run: the route needs runs.view on the Hug's realm.
                 const h = await Hug.findOne({ where: { id }, attributes: ['realm_id', 'org_id'], ...raw }) as Row;
                 return h ? { realm_id: h.realm_id as string | null, org_id: h.org_id as string | null } : null;
+            }
+            case 'schedule': {
+                // Seen like the realm's runs (PLAN-scheduled-runs.md).
+                const [row] = await get_sequelize().query('SELECT s.realm_id, r.org_id FROM cliq.schedules s JOIN cliq.realms r ON r.id = s.realm_id WHERE s.id = :id', { replacements: { id }, type: QueryTypes.SELECT }) as Row[];
+                return row ? { realm_id: row.realm_id as string | null, org_id: row.org_id as string | null } : null;
             }
             case 'artifact': {
                 // `rec:<id>` is a run record (artifacts/get with include_records).

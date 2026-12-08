@@ -147,6 +147,11 @@ export const EVENT_TYPES = [
 	'hug.closed',
 	'hug.expired',
 	'hug.cancelled',
+	// A schedule's fires (PLAN-scheduled-runs.md), recorded on the schedule first; raised only by CliqHub.
+	'schedule.fired',
+	'schedule.skipped',
+	'schedule.missed',
+	'schedule.paused',
 ] as const;
 
 export type EventType = (typeof EVENT_TYPES)[number];
@@ -227,10 +232,14 @@ export const EVENT_TYPE_SEVERITY: Record<EventType, EventSeverity> = {
 	'hug.closed': 'info',
 	'hug.expired': 'warn',
 	'hug.cancelled': 'info',
+	'schedule.fired': 'info',
+	'schedule.skipped': 'info',
+	'schedule.missed': 'warn',
+	'schedule.paused': 'warn',
 };
 
 /** Families raised only by CliqHub (org events); clients cannot submit them. */
-const SYSTEM_EVENT_PREFIXES = ['invite.', 'org.', 'user.', 'hug.'] as const;
+const SYSTEM_EVENT_PREFIXES = ['invite.', 'org.', 'user.', 'hug.', 'schedule.'] as const;
 
 /** Single event types raised only by CliqHub. */
 const SYSTEM_EVENT_TYPES: ReadonlySet<string> = new Set(['notification.unknown_channel']);

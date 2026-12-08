@@ -250,6 +250,14 @@ const MATRIX: Record<string, Row> = {
     'POST /v1/hugs/get_by_id': { expect: '1YYYYY44Y4Y' },
     'POST /v1/hugs/create_sign_in_link': { expect: SIGNED_IN }, // the handler checks the Hug (runs.view) or the org (member)
 
+    // schedules (a realm's resource: view with runs.view, change with teams.run)
+    'POST /v1/schedules/get': { expect: A1_VIEW },
+    'POST /v1/schedules/get_by_id': { expect: A1_VIEW },
+    'POST /v1/schedules/create': { expect: A1_OPERATE },
+    'POST /v1/schedules/update': { expect: A1_OPERATE },
+    'POST /v1/schedules/delete': { expect: A1_OPERATE },
+    'POST /v1/schedules/run_now': { expect: A1_OPERATE },
+
     // teams (default team = Mia's private team)
     'POST /v1/teams/get_phases': { expect: TEAM_PRIVATE },
     'POST /v1/teams/get_versions': { expect: TEAM_PRIVATE },
@@ -270,7 +278,7 @@ const MATRIX: Record<string, Row> = {
 /** Default request body: every id points at the Acme / A1 record of its kind. */
 function default_body(s: Seed): Record<string, unknown> {
     return {
-        realm_id: s.A1, org_id: s.acme, run_id: s.run_a1, hug_id: s.hug_a1,
+        realm_id: s.A1, org_id: s.acme, run_id: s.run_a1, hug_id: s.hug_a1, schedule_id: s.schedule_a1,
         artifact_id: s.artifact_a1, daemon_id: s.daemon_a1, workspace_id: s.workspace_a1,
         invite_id: s.invite_acme, team_id: s.team_private,
     };

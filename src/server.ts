@@ -18,6 +18,7 @@ import {
     start_hug_sweep,
     stop_hug_sweep,
 } from './services/hug_sweep.service.js';
+import { start_schedule_sweep, stop_schedule_sweep } from './services/schedule_sweep.service.js';
 import { start_invite_sweep, stop_invite_sweep } from './services/invite_sweep.service.js';
 import { start_gethugs_worker, stop_gethugs_worker } from './services/gethugs_worker.js';
 import { start_gethugs_feed, stop_gethugs_feed } from './services/gethugs_feed.js';
@@ -98,6 +99,8 @@ async function main() {
     start_webhook_delivery_retention();
     start_hug_sweep();
     start_invite_sweep();
+    // Scheduled runs (PLAN-scheduled-runs.md).
+    start_schedule_sweep();
     // Every org into getHugs: reconcile what changed, nightly everything (PLAN-gethugs-step2-provisioning.md).
     start_gethugs_worker();
     // Answers from getHugs: one reader of its event feed (PLAN-gethugs-step4-answers.md).
@@ -117,6 +120,7 @@ async function main() {
         stop_webhook_delivery_retention();
         stop_hug_sweep();
         stop_invite_sweep();
+        stop_schedule_sweep();
         stop_gethugs_worker();
         stop_gethugs_feed();
         server.close();

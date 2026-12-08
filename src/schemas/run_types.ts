@@ -424,6 +424,8 @@ export const RunData = z.object({
     origin: z.string().nullable().optional().describe('Run origin: cli or hub'),
     started_by: z.object({ id: z.string(), username: z.string().nullable(), display_name: z.string().nullable() }).nullable().optional()
         .describe('The person who started the run (the Hub submitter, or the person behind the token that created it); null when unknown. Core API 8+'),
+    schedule: z.object({ id: z.string(), name: z.string().nullable() }).nullable().optional()
+        .describe('The schedule that started the run; null when a person started it'),
     history: z.array(z.object({
         type: z.string().describe('run.started, run.resume_requested, run.resumed, run.completed, run.failed, run.crashed or run.cancelled'),
         at: z.number().describe('Unix ms'),

@@ -29,6 +29,7 @@ import { register_invitations_routes } from './v1/invitations.js';
 import { register_control_scopes_routes } from './v1/scopes.js';
 import { register_events_routes } from './v1/events.js';
 import { register_hugs_routes } from './v1/hugs.js';
+import { register_schedules_routes } from './v1/schedules.js';
 import { register_slack_routes } from './v1/slack.js';
 import { register_agents_routes } from './v1/agents.js';
 import { register_workspaces_routes } from './v1/workspaces.js';
@@ -61,6 +62,7 @@ function register_control_resources(router: Router): void {
     register_control_scopes_routes(router);
     register_events_routes(router);
     register_hugs_routes(router);
+    register_schedules_routes(router);
     register_notification_channels_routes(router);
     register_notifications_routes(router);
     register_agents_routes(router);
@@ -113,6 +115,7 @@ export function register_routes(app: Application, container: Container): void {
     register_invitations_routes(router, container);
     register_events_routes(router);
     register_hugs_routes(router);
+    register_schedules_routes(router);
     register_slack_routes(router);
     register_agents_routes(router);
     register_workspaces_routes(router);

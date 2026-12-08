@@ -48,6 +48,8 @@ export class Run extends BaseModel {
     declare origin: string | null;
     /** The person who started it: the Hub submitter, or the person behind the token that created it (a daemon token: its creator). */
     declare started_by: string | null;
+    /** The schedule that started it (PLAN-scheduled-runs.md); null for a run someone started. */
+    declare schedule_id: string | null;
     declare started_at: number;
     /** When an ended run last went live again (a resume); null if never resumed. `started_at` keeps the first start. */
     declare resumed_at: number | null;
@@ -83,6 +85,7 @@ export class Run extends BaseModel {
             lease_expires_at: { type: DataTypes.BIGINT, allowNull: true },
             origin: { type: DataTypes.TEXT, allowNull: true },
             started_by: { type: DataTypes.TEXT, allowNull: true },
+            schedule_id: { type: DataTypes.TEXT, allowNull: true },
             started_at: { type: DataTypes.BIGINT, allowNull: false },
             resumed_at: { type: DataTypes.BIGINT, allowNull: true },
             completed_at: { type: DataTypes.BIGINT },

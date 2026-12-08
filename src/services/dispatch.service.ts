@@ -103,6 +103,8 @@ export interface DispatchRunInput {
     realm_id?: string;
     /** When set, stamped on execute payload + lifecycle logs for queue correlation. */
     queue_item_id?: string;
+    /** The schedule this run is fired by (PLAN-scheduled-runs.md). */
+    schedule_id?: string;
 }
 
 export interface DispatchResult {
@@ -238,6 +240,7 @@ export class DispatchService {
             notify_channels: input.notify_channels,
             origin: 'hub',
             started_by: input.user_id,
+            ...(input.schedule_id ? { schedule_id: input.schedule_id } : {}),
         });
 
         // The daemon names the run with the name stored here (generated when none
@@ -1162,6 +1165,7 @@ export class DispatchService {
             org_ids: input.org_ids,
             realm_id: item.realm_id,
             queue_item_id: item.id,
+            ...(typeof payload.schedule_id === 'string' && payload.schedule_id ? { schedule_id: payload.schedule_id } : {}),
         });
 
         return QueueService.set_results(item.id, {
@@ -1424,6 +1428,22 @@ export class DispatchService {
      * Daemons that have the team installed and have confirmed it (ref: catalog id or daemon_teams id) — a push still
      * in flight doesn't count (PLAN-realm-team-delivery step 5).
      */
+    /**
+     * Whether a team can be scheduled in a realm (PLAN-scheduled-runs.md): installed on at least one of the realm's
+     * daemons, and given every input it requires — the checks a run start makes, before anything runs.
+     *
+     * @throws ApiError 422 `team_not_installed` — on no daemon of the realm; 422 from the inputs check otherwise
+     */
+    static async check_schedulable(team_id: string, realm_id: string, inputs: Record<string, unknown>): Promise<void> {
+        const members = await _realm_member_repo.find_all_q({ where: { realm_id, member_type: 'daemon' }, attributes: ['member_id'], raw: true } as never) as unknown as Array<{ member_id: string }>;
+        const daemon_ids = members.map((m) => String(m.member_id));
+        const with_team = await DispatchService._daemon_ids_with_team(team_id, daemon_ids);
+        if (with_team.length === 0) throw ApiError.unprocessable('This team isn’t installed on any daemon in this realm', 'team_not_installed');
+        const catalog_id = await DispatchService._catalog_team_id(team_id);
+        const install = catalog_id ? await _dt_repo.find_one({ team_id: catalog_id, daemon_id: with_team[0] } as never) : null;
+        await DispatchService._validate_required_inputs(install as never, inputs);
+    }
+
     private static async _daemon_ids_with_team(
         team_ref: string,
         daemon_ids: string[],

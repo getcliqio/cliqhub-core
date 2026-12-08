@@ -20,6 +20,7 @@ export type RecordKind =
     | 'realm'
     | 'run'
     | 'hug'
+    | 'schedule'
     | 'artifact'
     | 'event'
     | 'custom_event'
