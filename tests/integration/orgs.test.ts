@@ -57,6 +57,7 @@ const scope_member_repo = {
     delete_by_scope_and_user: vi.fn().mockResolvedValue(1),
     delete_by_scope_id: vi.fn(),
     delete_by_user_and_org_scopes: vi.fn(),
+    user_ids_by_scope: vi.fn().mockResolvedValue(new Map()),
 };
 
 const config = test_config();

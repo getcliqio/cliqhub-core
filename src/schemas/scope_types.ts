@@ -17,7 +17,9 @@ export const ScopeData = z.object({
     org_id: z.string().uuid().nullable()
         .describe('The org the scope belongs to (PLAN-team-visibility §3.1)'),
     member_count: z.number().int().optional()
-        .describe('Number of users with publish access (included on detail views)'),
+        .describe('Number of users assigned to the scope (included on detail views)'),
+    member_ids: z.array(z.string().uuid()).optional()
+        .describe('The users assigned to the scope, who see its private teams; owners and admins see them without being listed (orgs/get_by_id)'),
     team_count: z.number().int().optional()
         .describe('Number of teams published under this scope (included on detail views)'),
     org_slug: z.string().nullable().optional()

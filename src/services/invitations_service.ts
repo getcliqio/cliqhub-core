@@ -24,7 +24,7 @@ import type { ScopeRepository } from '../repositories/scope_repository.js';
 import type { UserRepository } from '../repositories/user_repository.js';
 import type { AuthContext } from '../schemas/auth_types.js';
 import type { InviteStatus } from '../models/account_invite.model.js';
-import { EmailDelivery, Org, OrgMember, Realm, RealmMember, Scope, ScopeMember, User } from '../models/index.js';
+import { EmailDelivery, Org, OrgMember, Realm, RealmMember, Scope, User } from '../models/index.js';
 import { hash_password } from '../auth/password.js';
 import { org_standing } from '../auth/route_policy/visible.js';
 import { get_sequelize } from '../db/sequelize.js';
@@ -753,9 +753,9 @@ export class InvitationsService {
 
     /**
      * Makes the membership active. An owner invite also makes its org active
-     * (first activation time kept), sets the owner when the org has none and
-     * adds the owner to the org's publishing scope. A realm invite also makes
-     * the person a Member of the realm's org.
+     * (first activation time kept) and sets the owner when the org has none.
+     * A realm invite also makes the person a Member of the realm's org. Every
+     * join adds the person to the org's default scope (activate_org_membership).
      */
     private async _join(invite: InviteRecord, user_id: string, now: Date, t: Transaction): Promise<void> {
         if (invite.target === 'realm') {
@@ -766,16 +766,12 @@ export class InvitationsService {
         await activate_org_membership(invite.org_id, user_id, invite.role as OrgInviteRole, now, t);
         if (invite.role !== 'owner') return;
 
-        const org = await Org.findByPk(invite.org_id, { attributes: ['id', 'status', 'activated_at', 'owner_id', 'default_scope_id'], raw: true, transaction: t });
+        const org = await Org.findByPk(invite.org_id, { attributes: ['id', 'status', 'activated_at', 'owner_id'], raw: true, transaction: t });
         if (!org) throw new ApiError('not_found', 'Org not found', 404);
         await Org.update({
             status: 'active',
             activated_at: org.activated_at ?? now,
             owner_id: org.status === 'waiting_for_owner' || !org.owner_id ? user_id : org.owner_id,
         }, { where: { id: org.id }, transaction: t });
-        if (org.default_scope_id) {
-            const scope_member = await ScopeMember.findOne({ where: { scope_id: org.default_scope_id, user_id }, attributes: ['scope_id'], raw: true, transaction: t });
-            if (!scope_member) await ScopeMember.create({ scope_id: org.default_scope_id, user_id } as never, { transaction: t });
-        }
     }
 }

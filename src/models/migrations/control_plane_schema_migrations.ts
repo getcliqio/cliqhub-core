@@ -8,6 +8,7 @@ import { QueryTypes, type Sequelize } from 'sequelize';
 import yaml from 'js-yaml';
 import { SemVer } from '../../lib/semver.js';
 import { migrate_team_visibility } from './migrate_team_visibility.js';
+import { migrate_default_scope_members } from './migrate_default_scope_members.js';
 
 const _mig_log = get_logger('migrations');
 
@@ -1422,6 +1423,7 @@ async function backfill_per_user_channels(sq: Sequelize): Promise<void> {
     await migrate_hugs_gethugs(sq);
     await migrate_gethugs_cutover(sq);
     await migrate_team_visibility(sq);
+    await migrate_default_scope_members(sq);
     await migrate_realm_team_delivery(sq);
     await migrate_email_to_only(sq);
     await migrate_personal_destinations_per_org(sq);

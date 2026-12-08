@@ -16,7 +16,7 @@ import { randomUUID } from 'node:crypto';
 import type { Transaction } from 'sequelize';
 
 import {
-    AccountInvite, Org, OrgMember, OrgRole, Realm, RealmInvite, RealmMember, User,
+    AccountInvite, Org, OrgMember, OrgRole, Realm, RealmInvite, RealmMember, ScopeMember, User,
 } from '../models/index.js';
 import type { InviteStatus } from '../models/account_invite.model.js';
 import { hash_token } from '../lib/secure_token.js';
@@ -240,7 +240,9 @@ export async function set_pending_org_membership(org_id: string, user_id: string
 
 /**
  * Makes the person an active member of the org with `role` (accepting an org
- * or owner invite, or joining a realm's org as a Member).
+ * or owner invite, or joining a realm's org as a Member), and a member of the
+ * org's default scope: everyone in an org sees its `@org` private teams.
+ * Other scopes of the org stay opt-in.
  *
  * @param keep_existing - Leave an existing active membership as it is (realm invites).
  */
@@ -249,19 +251,26 @@ export async function activate_org_membership(
 ): Promise<void> {
     await gethugs_mark(org_id, t);
     const existing = await OrgMember.findOne({ where: { org_id, user_id }, attributes: ['status', 'deleted_at', 'joined_at'], raw: true, transaction: t });
-    if (existing && keep_existing && existing.status === 'active' && !existing.deleted_at) return;
-    const values = {
-        role: org_member_role_column(role),
-        role_id: await org_role_id(org_id, role, t),
-        status: 'active' as const,
-        deleted_at: null,
-        joined_at: now,
-    };
-    if (existing) {
-        await OrgMember.update(values, { where: { org_id, user_id }, transaction: t });
-        return;
+    if (!(existing && keep_existing && existing.status === 'active' && !existing.deleted_at)) {
+        const values = {
+            role: org_member_role_column(role),
+            role_id: await org_role_id(org_id, role, t),
+            status: 'active' as const,
+            deleted_at: null,
+            joined_at: now,
+        };
+        if (existing) await OrgMember.update(values, { where: { org_id, user_id }, transaction: t });
+        else await OrgMember.create({ org_id, user_id, ...values, invited_at: null }, { transaction: t });
     }
-    await OrgMember.create({ org_id, user_id, ...values, invited_at: null }, { transaction: t });
+    await join_default_scope(org_id, user_id, t);
+}
+
+/** Adds the person to the org's default scope, if it has one (no-op when already there). */
+async function join_default_scope(org_id: string, user_id: string, t: Transaction): Promise<void> {
+    const org = await Org.findByPk(org_id, { attributes: ['default_scope_id'], raw: true, transaction: t });
+    const scope_id = org?.default_scope_id ? String(org.default_scope_id) : null;
+    if (!scope_id) return;
+    await ScopeMember.findOrCreate({ where: { scope_id, user_id }, defaults: { scope_id, user_id } as never, transaction: t });
 }
 
 /**

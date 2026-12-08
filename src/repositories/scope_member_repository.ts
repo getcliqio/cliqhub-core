@@ -8,6 +8,18 @@ export class ScopeMemberRepository extends BaseRepository<ScopeMember> {
         return ScopeMember.findOne({ where: { scope_id, user_id }, raw: true });
     }
 
+    /** Who is assigned to each of `scope_ids` (scope id → user ids; scopes with nobody are absent). */
+    async user_ids_by_scope(scope_ids: string[]): Promise<Map<string, string[]>> {
+        const out = new Map<string, string[]>();
+        if (scope_ids.length === 0) return out;
+        const rows = await ScopeMember.findAll({ where: { scope_id: { [Op.in]: scope_ids } }, attributes: ['scope_id', 'user_id'], raw: true });
+        for (const r of rows) {
+            const id = String(r.scope_id);
+            out.set(id, [...(out.get(id) ?? []), String(r.user_id)]);
+        }
+        return out;
+    }
+
     async create(scope_id: string, user_id: string): Promise<void> {
         await ScopeMember.create({ scope_id, user_id });
     }
