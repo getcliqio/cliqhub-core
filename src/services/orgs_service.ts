@@ -241,7 +241,7 @@ export class OrgsService {
         if (my_role_id) my_role = roles.find((r) => String(r.id) === my_role_id)?.slug ?? my_role;
         const { ALL_PERMISSIONS, OWNER_ONLY_PERMISSIONS } = await import('../auth/permissions.js');
 
-        const scopes = await _scope_repo_os.find_all_q({
+        const scope_rows = await _scope_repo_os.find_all_q({
             where: { org_id: params.org_id },
             attributes: [
                 'id', 'slug', 'display_name',
@@ -251,8 +251,11 @@ export class OrgsService {
             order: [['slug', 'ASC']],
             raw: true,
         });
+        // Who is assigned to each scope (owners and admins see every scope without being listed).
+        const assigned = await this._scope_member_repo.user_ids_by_scope(scope_rows.map((s) => String(s.id)));
+        const scopes = scope_rows.map((s) => ({ ...s, member_ids: assigned.get(String(s.id)) ?? [] }));
 
-        const owner = (await this._owners_by_id([org.owner_id])).get(String(org.owner_id)) ?? null;
+        const owner =(await this._owners_by_id([org.owner_id])).get(String(org.owner_id)) ?? null;
         const owner_invite = await AccountInvite.findOne({
             where: { org_id: org.id, role: 'owner', status: 'pending', expires_at: { [Op.gt]: new Date() } },
             attributes: ['id', 'email', 'expires_at'],
